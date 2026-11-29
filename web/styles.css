@@ -244,6 +244,9 @@ body.solid #library, body.solid #store { background: #0e1018; -webkit-backdrop-f
 .roster button { position: relative; background: var(--fill); border: 1px solid var(--line); border-radius: 20px; padding: 10px 4px 8px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; box-shadow: inset 0 1px 0 rgba(255,255,255,.14); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
 .roster button.q5 { background: linear-gradient(180deg, rgba(255, 208, 138, .16), rgba(255,255,255,.04)); border-color: rgba(255, 208, 138, .35); }
 .roster img { width: 66px; height: 66px; border-radius: 50%; background: rgba(0,0,0,.25); object-fit: cover; }
+.roster .initial, .detail-head .initial { display: grid; place-items: center; border-radius: 50%; background: linear-gradient(160deg, rgba(255, 208, 138, .35), rgba(0,0,0,.25)); font-weight: 800; color: rgba(255,255,255,.85); flex: none; }
+.roster .initial { width: 66px; height: 66px; font-size: 28px; }
+.detail-head .initial { width: 84px; height: 84px; font-size: 36px; }
 .roster .el { color: var(--muted); font-size: 11px; }
 .roster .badge { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 50%; background: #5fd4a0; color: #04210f; display: grid; place-items: center; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
 .roster .badge .ico { width: 14px; height: 14px; stroke-width: 2.6; }
