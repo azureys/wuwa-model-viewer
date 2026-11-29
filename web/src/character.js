@@ -418,6 +418,15 @@ export function computeIslands(geometry) {
   return res;
 }
 
+// Hide or show every piece of a section at once.
+export function setAllIslandsHidden(section, hidden) {
+  const isl = computeIslands(section.geometry);
+  const attr = section.geometry.attributes.hide;
+  attr.array.fill(hidden ? 1 : 0);
+  attr.needsUpdate = true;
+  section.hidden.clear();
+  if (hidden) for (let i = 0; i < isl.count; i++) section.hidden.add(i);
+}
 export function setIslandHidden(section, island, hidden) {
   const isl = computeIslands(section.geometry);
   const attr = section.geometry.attributes.hide;

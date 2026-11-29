@@ -1,7 +1,7 @@
 // Main application: model library, viewer state and all the panels.
 import * as THREE from 'three';
 import { Viewer, LIGHT_PRESETS, LIGHT_TYPES, newLight } from './viewer.js';
-import { Rig, textureSettings, clearTextureCache, computeIslands, setIslandHidden } from './character.js';
+import { Rig, textureSettings, clearTextureCache, computeIslands, setIslandHidden, setAllIslandsHidden } from './character.js';
 import { loadAnim, buildClip, sampleCurve, describeAnims, ribbonFor, ribbonTrackFilter, removeTracksFor, isFightAnim } from './animation.js';
 import { toonGlobals } from './toon.js';
 import { PoseTool, SpringBones, BODY_PARTS, FINGER_PARTS } from './pose.js';
@@ -28,6 +28,7 @@ new ResizeObserver(() => updateInset()).observe($('#sheet'));
 
 // ---------------------------------------------------------------- state
 const viewer = new Viewer($('#view'));
+if (new URLSearchParams(location.search).has('dev')) window.__viewer = viewer; // for tools/ browser tests
 const S = {
   modelId: null, modelName: '', pkg: null, cat: null,
   rig: null, mixer: null, extras: [],   // weapons / props: { kind, entry, pieces: [{ path, name, bone, rig, mixer }], visible, loaded }
@@ -709,10 +710,14 @@ function renderIslands(model, s) {
   const body = $('#sheetBody');
   const isl = computeIslands(s.geometry);
   const order = isl.sizes.map((n, i) => i).sort((a, b) => isl.sizes[b] - isl.sizes[a]);
+  const all = (hidden) => { setAllIslandsHidden(s, hidden); if (!hidden) S.rig.setSectionVisible(model, s, true); saveModelPrefs(); renderIslands(model, s); };
   body.replaceChildren(
     h('button', { class: 'btn', onclick: () => renderTab() }, '← Back'),
-    h('h3', {}, `${s.label}: ${isl.count} pieces`),
-    h('p', { class: 'hint' }, 'Largest first. Tap “Show” to flash a piece for a moment.'),
+    h('h3', {}, `${s.label}: ${isl.count} pieces`, s.hidden.size ? h('span', { class: 'sub' }, ` · ${s.hidden.size} hidden`) : null),
+    h('div', { class: 'grid2', style: { margin: '6px 0' } },
+      h('button', { class: 'btn', disabled: s.hidden.size === isl.count, onclick: () => all(true) }, 'Hide all'),
+      h('button', { class: 'btn', disabled: !s.hidden.size, onclick: () => all(false) }, 'Show all')),
+    h('p', { class: 'hint' }, 'Largest first. Tap “Show” to flash a piece for a moment. Hide all, then turn on just the pieces you want.'),
     h('ul', { class: 'list' }, order.slice(0, 150).map((i, k) => h('li', {},
       h('span', { class: 'grow' }, `Piece ${k + 1}`, h('span', { class: 'sub' }, ` · ${isl.sizes[i]} vertices`)),
       h('button', { class: 'chip small', onclick: () => flashIsland(s, i) }, 'Show'),
@@ -825,7 +830,7 @@ function shot(opts) {
   pose.gizmoHelper.visible = helperVis; pose.markers.visible = pose.active;
   platform.saveFile(`${(S.modelName || 'screenshot').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.png`, url, 'image/png');
 }
-$('#btnResetView').onclick = () => viewer.viewPreset('front', true);
+$('#btnResetView').onclick = () => { if (!avatar.active && !pose.gizmo.dragging) viewer.controls.enabled = true; viewer.viewPreset('front', true); };
 $('#btnHideUi').onclick = () => { const on = document.body.classList.toggle('ui-hidden'); setIcon($('#btnHideUi'), on ? 'eyeOff' : 'eye'); };
 $('#btnPhoto').onclick = () => enterPhoto();
 $('#titlePill').onclick = () => openLibrary();
