@@ -15,7 +15,56 @@ export async function fetchRoster() {
   const d = await getJson(`${API}/${lang()}/character`);
   return (d.roleList ?? []).map((r) => ({ id: r.Id, name: r.Name, quality: r.QualityId, element: r.Element?.Name ?? '', icon: r.RoleHeadIcon, weapon: r.WeaponType?.Name ?? '' }));
 }
+// encore.moe's 3D Viewer page (/viewer) also lists models that are not on the character list yet:
+// upcoming characters (e.g. Anna, Lucielle), alternate outfits and playable-looking bosses.
+// They are picked up automatically: any viewer entry whose model sits in the game's Character/Role folder.
+const EXTRA_NAMES = { Luxier: 'Lucielle', Fuluoluo_Lifu: 'Phrolova · Formal dress', Daniya: 'Denia', Fuludelisi: 'Fleurdelys' };
+export const isExtraId = (id) => typeof id === 'string' && id.startsWith('x');
+let viewerData = null;
+function viewerList() {
+  viewerData ??= getJson(`${API}/${lang()}/viewer`).catch((e) => { viewerData = null; throw e; });
+  return viewerData;
+}
+const codeLike = (n) => !n || !/\s/.test(n) && /\d|^[A-Z0-9]+[a-z]+[A-Z]/.test(n);
+function extraName(e) {
+  if (!codeLike(e.Name)) return e.Name;
+  const m = /\/Character\/Role\/[^/]+\/([^/]+)\/([^/]+)\//.exec(e.Model3D.Model);
+  const folder = m?.[1] ?? e.Name;
+  if (EXTRA_NAMES[folder]) return EXTRA_NAMES[folder];
+  const base = folder.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2');
+  // R2T1YangyangwumaoMd10011 → leftover "wumao" after the folder name marks an alternate model
+  const code = (m?.[2] ?? '').replace(/^[A-Z]+\d+[A-Z]\d+/, '').replace(/Md\d+$/i, '');
+  const rest = code.toLowerCase().startsWith(folder.toLowerCase()) ? code.slice(folder.length) : '';
+  return rest ? `${base} · ${rest[0].toUpperCase()}${rest.slice(1)}` : base;
+}
+export async function fetchExtraRoster(knownNames = []) {
+  const d = await viewerList();
+  const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const known = new Set(knownNames.map(norm));
+  const out = [];
+  for (const e of [...(d.Npc ?? []), ...(d.Monster ?? [])]) {
+    const model = e.Model3D?.Model ?? '';
+    if (!/\/Character\/Role\//.test(model) || /\/TestModel\//.test(model)) continue;
+    const name = extraName(e);
+    if (known.has(norm(name))) continue; // it made it onto the real character list
+    out.push({ id: 'x' + e.Id, name, quality: 5, element: '', icon: e.Icon || null, weapon: '', extra: true });
+  }
+  return out;
+}
+async function fetchExtraCharacter(id) {
+  const d = await viewerList();
+  const e = [...(d.Npc ?? []), ...(d.Monster ?? [])].find((x) => 'x' + x.Id === id);
+  if (!e) throw new Error('This model is no longer on encore.moe');
+  const m = e.Model3D;
+  return {
+    id, name: extraName(e),
+    variants: [{ index: 0, name: 'Default', kind: 'skin', model: m.Model, parts: m.Parts ?? [], anims: m.Animations ?? [] }],
+    equips: (e.Equips ?? []).map((q, i) => ({ id: q.Id ?? i, name: q.Name, kind: q.Kind, model: q.Model, parts: q.Parts ?? [], anims: q.Animations ?? [] })),
+    initWeapon: null,
+  };
+}
 export async function fetchCharacter(id) {
+  if (isExtraId(id)) return fetchExtraCharacter(id);
   const d = await getJson(`${API}/${lang()}/character/${id}`);
   const name = d.Name?.Content ?? d.Name ?? String(id);
   return {

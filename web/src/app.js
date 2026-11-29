@@ -7,7 +7,7 @@ import { toonGlobals } from './toon.js';
 import { PoseTool, SpringBones, BODY_PARTS, FINGER_PARTS } from './pose.js';
 import * as platform from './platform.js';
 import { initMusic } from './music.js';
-import { fetchRoster, fetchCharacter, downloadCharacter, downloadWeapon } from './encore.js';
+import { fetchRoster, fetchExtraRoster, isExtraId, fetchCharacter, downloadCharacter, downloadWeapon } from './encore.js';
 import { icon, hydrateIcons } from './icons.js';
 import { BACKGROUNDS, DEFAULT_BACKGROUND, backgroundThumb } from './backgrounds.js';
 import { Avatar } from './avatar.js';
@@ -259,7 +259,7 @@ function setupWeaponPicker() {
 // The character's weapon type list from encore.moe, refreshed in the background when online.
 async function refreshWeaponList(modelId) {
   const charId = libInfo[modelId]?.charId;
-  if (!charId || !platform.canDownload) return;
+  if (!charId || isExtraId(charId) || !platform.canDownload) return; // preview models have no weapon list
   try {
     const ch = await fetchCharacter(charId);
     const list = ch.equips.filter((e) => e.kind === 'weapon').map(({ id, name, model, parts, anims }) => ({ id, name, model, parts, anims }));
@@ -879,7 +879,7 @@ async function portraitData(url) {
 }
 async function rememberCharacter(modelId, r) {
   if (!r) return;
-  libInfo[modelId] = { charId: r.id, element: r.element, icon: await portraitData(r.icon) };
+  libInfo[modelId] = { charId: r.id, element: r.element, icon: r.icon ? await portraitData(r.icon) : null };
   saveLibInfo();
 }
 function setAvatar(el, id, name) {
@@ -1003,7 +1003,9 @@ async function openStorage() {
 }
 
 // ---------------------------------------------------------------- encore.moe downloads
-let roster = null, storeView = 'list', storeFilter = '', storeEl = '', downloading = false;
+let roster = null, extrasLoaded = false, storeView = 'list', storeFilter = '', storeEl = '', downloading = false;
+const rosterIcon = (r, cls) => r.icon ? h('img', { src: r.icon, loading: 'lazy', alt: '', class: cls }) : h('div', { class: 'initial ' + (cls ?? '') }, r.name.charAt(0).toUpperCase());
+const rosterSub = (r) => r.extra ? 'Preview · not released yet' : `${r.element}${r.weapon ? ' · ' + r.weapon : ''}`;
 async function openStore() {
   $('#store').hidden = false;
   storeView = 'list';
@@ -1047,18 +1049,28 @@ async function renderStoreList() {
   const grid = h('div', { class: 'roster' });
   const fill = () => {
     const f = storeFilter.trim().toLowerCase();
-    grid.replaceChildren(...roster.filter((r) => (!f || r.name.toLowerCase().includes(f)) && (!storeEl || (storeEl === 'have' ? have.has(r.id) : r.element === storeEl))).map((r) =>
+    grid.replaceChildren(...roster.filter((r) => (!f || r.name.toLowerCase().includes(f)) && (!storeEl || (storeEl === 'have' ? have.has(r.id) : storeEl === 'extra' ? r.extra : r.element === storeEl))).map((r) =>
       h('button', { class: 'q' + r.quality, onclick: () => renderStoreDetail(r) },
         have.has(r.id) ? h('span', { class: 'badge', title: 'Downloaded' }, icon('check')) : null,
-        h('img', { src: r.icon, loading: 'lazy', alt: '' }), h('span', {}, r.name), h('span', { class: 'el' }, `${r.element}${r.weapon ? ' · ' + r.weapon : ''}`))));
+        rosterIcon(r), h('span', {}, r.name), h('span', { class: 'el' }, rosterSub(r)))));
   };
   const search = h('input', { type: 'search', placeholder: 'Search by name…', value: storeFilter, oninput: (e) => { storeFilter = e.target.value; fill(); } });
   const els = [...new Set(roster.map((r) => r.element).filter(Boolean))];
+  const hasExtra = () => roster.some((r) => r.extra);
   const filters = h('div', { class: 'chips', style: { flexWrap: 'nowrap', overflowX: 'auto' } });
-  const drawFilters = () => filters.replaceChildren(...[['', 'All'], ['have', `Downloaded (${have.size})`], ...els.map((e) => [e, e])].map(([v, l]) =>
+  const drawFilters = () => filters.replaceChildren(...[['', 'All'], ['have', `Downloaded (${have.size})`], ...(hasExtra() ? [['extra', 'Preview']] : []), ...els.map((e) => [e, e])].map(([v, l]) =>
     h('button', { class: 'chip small', style: { flex: 'none' }, 'aria-pressed': String(storeEl === v), onclick: () => { storeEl = v; drawFilters(); fill(); } }, l)));
   drawFilters(); fill();
   body.replaceChildren(search, filters, grid);
+  // Models on encore.moe's 3D Viewer page that are not on the character list yet (big file, so after the list shows)
+  if (!extrasLoaded) {
+    extrasLoaded = true;
+    fetchExtraRoster(roster.map((r) => r.name)).then((extra) => {
+      roster = [...extra, ...roster.filter((r) => !r.extra)];
+      for (const m of libModels) { const r = rosterMatch(m); if (r?.extra) have.add(r.id); }
+      if (storeView === 'list' && !$('#store').hidden && body.contains(grid)) { drawFilters(); fill(); }
+    }).catch(() => { extrasLoaded = false; });
+  }
 }
 async function renderStoreDetail(r) {
   storeView = 'detail';
@@ -1075,19 +1087,20 @@ async function renderStoreDetail(r) {
   let variant = 0, weapon = weapons.some((w) => w.id === ch.initWeapon) ? ch.initWeapon : null;
   const draw = () => {
     const v = ch.variants[variant];
-    body.replaceChildren(
-      h('div', { class: 'detail-head' }, h('img', { src: r.icon, alt: '' }), h('div', {}, h('h2', {}, ch.name), h('div', { class: 'hint' }, `${r.element} · ${r.weapon}`),
+    body.replaceChildren(...[
+      h('div', { class: 'detail-head' }, rosterIcon(r), h('div', {}, h('h2', {}, ch.name), h('div', { class: 'hint' }, rosterSub(r)),
         owned.length ? h('span', { class: 'tagline' }, icon('check'), `Downloaded: ${owned.map((m) => m.name).join(', ')}`) : null)),
       owned.length ? h('button', { class: 'btn wide', style: { marginBottom: '8px' }, onclick: () => { $('#store').hidden = true; openModel(owned[0].id, owned[0].name); } }, 'Open ' + owned[0].name) : null,
       h('button', { class: 'primary', onclick: () => startDownload(ch, variant, weapon, r) }, icon('download'), owned.length ? 'Download again' : 'Download'),
       h('h3', {}, 'Model'),
       chips(ch.variants.map((x, i) => [i, `${x.name}${x.kind === 'morph' ? ' (form)' : ''}`]), variant, (i) => { variant = i; draw(); }),
       h('p', { class: 'hint' }, `${v.anims.length} animations${v.parts.length ? ` · ${v.parts.length} extra part(s)` : ''} · ${props.length} animation prop(s)`),
-      h('h3', {}, 'Weapon'),
-      h('select', { class: 'full', onchange: (e) => { weapon = e.target.value === '' ? null : +e.target.value; } },
-        h('option', { value: '' }, 'No weapon'), weapons.map((w) => h('option', { value: String(w.id), selected: w.id === weapon }, `${w.name}${w.anims.length ? ` (${w.anims.length} anim.)` : ''}`))),
+      weapons.length ? h('h3', {}, 'Weapon') : null,
+      weapons.length ? h('select', { class: 'full', onchange: (e) => { weapon = e.target.value === '' ? null : +e.target.value; } },
+        h('option', { value: '' }, 'No weapon'), weapons.map((w) => h('option', { value: String(w.id), selected: w.id === weapon }, `${w.name}${w.anims.length ? ` (${w.anims.length} anim.)` : ''}`))) : null,
+      r.extra ? h('p', { class: 'hint' }, 'This model is from encore.moe’s 3D Viewer and is not on its character list yet, so names and pieces may change when the character is released.') : null,
       h('p', { class: 'hint' }, 'A character is usually 100–300 MB. Use Wi‑Fi if you can. Once downloaded it works offline. You can delete its combat animations later in Library › Storage.'),
-    );
+    ].filter(Boolean));
   };
   draw();
 }
