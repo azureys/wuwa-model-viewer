@@ -55,6 +55,8 @@ export const LIGHT_PRESETS = {
   'Flat': () => [newLight('ambient', { intensity: 1.4 })],
 };
 
+const _tmp = new THREE.Vector3(), _tmp2 = new THREE.Vector3();
+
 export class Viewer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -73,8 +75,19 @@ export class Viewer {
     this.controls.screenSpacePanning = true;
     this.controls.minDistance = 0.15;
     this.controls.maxDistance = 30;
+    // pinch / wheel zooms toward the point under the fingers, not toward the middle of the body
+    this.controls.zoomToCursor = true;
+    this.controls.minPolarAngle = 0.03;
     this.controls.update();
     this.controls.addEventListener('start', () => { this.tween = null; });
+    this.floorY = 0;
+    // A touch that never got its "up" (app sent to background mid-gesture, system swipe, a panel opening on top…)
+    // used to stay in OrbitControls' list, so every later touch counted as a second finger and the camera
+    // stopped rotating until the app was restarted. A new first finger always starts a clean gesture now.
+    canvas.addEventListener('pointerdown', (e) => { if (e.isPrimary && this.controls._pointers.length) this.resetGesture(); }, { capture: true });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.resetGesture(); });
+    window.addEventListener('blur', () => this.resetGesture());
+    window.addEventListener('pagehide', () => this.resetGesture());
     this.world = new THREE.Group();
     this.scene.add(this.world);
     this.lightGroup = new THREE.Group();
@@ -131,18 +144,61 @@ export class Viewer {
     if (this.tween) this.stepTween(dt);
     if (this.galaxy.visible) this.galaxy.update(dt);
     for (const f of this.onBeforeRender) f(dt);
+    this.limitCamera();
     this.controls.update();
+    this.limitCamera(true);
     this.updateFollowLights();
     this.renderer.render(this.scene, this.camera);
   }
 
   // ---------- camera ----------
+  // Forget any half-finished touch / mouse gesture and any leftover glide from it.
+  resetGesture() {
+    const c = this.controls;
+    for (const id of c._pointers) { try { c.domElement.releasePointerCapture(id); } catch { /* already released */ } }
+    c._pointers.length = 0;
+    c._pointerPositions = {};
+    c.domElement.removeEventListener('pointermove', c._onPointerMove);
+    c.domElement.removeEventListener('pointerup', c._onPointerUp);
+    c.state = -1; // NONE
+    this.stopMotion();
+  }
+  stopMotion() {
+    const c = this.controls;
+    c._sphericalDelta.set(0, 0, 0);
+    c._panOffset.set(0, 0, 0);
+    c._scale = 1;
+    c._performCursorZoom = false;
+  }
+  // Keep the orbit sane: the pivot stays on the character, the camera stays above the floor and within reach.
+  limitCamera(after = false) {
+    const c = this.controls, cam = this.camera.position, t = c.target;
+    if (!c.enabled || this.tween) return;
+    const minY = this.floorY + 0.03;
+    if (!after) {
+      // the lowest the camera may orbit at its current distance
+      const r = cam.distanceTo(t) || 1;
+      c.maxPolarAngle = Math.acos(THREE.MathUtils.clamp((minY - t.y) / r, -0.999, 0.999));
+      return;
+    }
+    // pan / zoom-to-finger can drag the pivot away; pull it back (and the camera with it) so rotating
+    // always turns around the character instead of empty space
+    const off = _tmp.subVectors(t, this.focus);
+    const lim = this.focusRadius * 1.1;
+    if (off.length() > lim) {
+      const d = _tmp2.copy(off).setLength(off.length() - lim);
+      t.sub(d); cam.sub(d);
+    }
+    if (cam.y < minY) cam.y = minY;
+  }
   frameObject(box) {
     if (!box || box.isEmpty()) return;
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
     this.focus.copy(center);
     this.focusRadius = Math.max(size.y, size.x, size.z) / 2;
+    this.floorY = Math.min(0, box.min.y);
+    this.controls.maxDistance = Math.max(4, this.focusRadius / Math.sin(THREE.MathUtils.degToRad(this.camera.fov / 2)) * 3);
     this.lightTarget.position.copy(center);
     this.viewPreset('front');
     this.updateLights();
@@ -167,6 +223,7 @@ export class Viewer {
       target.copy(c);
       pos.copy(c).addScaledVector(new THREE.Vector3(0, 0.05, 1).normalize(), dist);
     }
+    this.resetGesture();
     if (animate) {
       this.tween = { t: 0, p0: this.camera.position.clone(), t0: this.controls.target.clone(), p1: pos, t1: target };
       return;

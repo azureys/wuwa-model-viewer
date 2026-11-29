@@ -75,7 +75,7 @@ export class PoseTool {
   setActive(on) {
     this.active = on;
     this.markers.visible = on;
-    if (!on) this.deselect();
+    if (!on) { this.deselect(); this.gizmo.dragging = false; this.viewer.controls.enabled = true; }
   }
 
   updateMarkers() {
