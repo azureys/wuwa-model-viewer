@@ -250,6 +250,11 @@ void main() {
   float w = uWidth * uOutlineScale * uOutlineOn * vcol.g * 0.0011 * clamp(-mvPosition.z, 0.4, 5.0);
   mvPosition.xyz += nV * w;
   gl_Position = projectionMatrix * mvPosition;
+  // Push the outline's depth back (screen position unchanged) by more than the extrusion, so an
+  // inner surface's hull (mouth interior, teeth, layered cloth) can't poke through the skin in
+  // front of it when the camera is far and the outline is wide. Silhouettes are unaffected.
+  vec4 back = projectionMatrix * vec4(mvPosition.xy, mvPosition.z - (w + 0.0003), 1.0);
+  gl_Position.z = back.z / back.w * gl_Position.w;
   vViewPos = -mvPosition.xyz;
   vNormalV = nV;
 }
