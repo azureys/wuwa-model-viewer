@@ -124,18 +124,11 @@ export class Viewer {
     this.applyBackground();
   }
   setRenderScale(s) { this.renderScale = s; this.resize(); }
-  // Fit the whole picture into the area above a bottom panel of `px` pixels. The canvas keeps covering the
-  // full screen (so the glass panels blur the scene behind them); only the projection is shrunk and moved up.
-  setBottomInset(px) { this.bottomInset = px; this.applyInset(); }
+  // The 3D view always uses the whole screen: menus float over it as glass panels and never move the model.
   applyInset() {
-    const w = this.canvas.clientWidth || window.innerWidth, h = this.canvas.clientHeight || window.innerHeight;
-    const vis = h - Math.min(this.bottomInset || 0, h * 0.7);
-    if (vis < h - 1) {
-      const k = vis / h; // full frustum drawn into the visible strip
-      this.camera.setViewOffset(w * k, h * k, (w * k - w) / 2, 0, w, h);
-    } else this.camera.clearViewOffset();
+    this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
-    this.galaxy?.setCenterY(1 - (vis / h) / 2);
+    this.galaxy?.setCenterY(0.5);
   }
 
   frame() {

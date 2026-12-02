@@ -15,14 +15,12 @@ import { $, h, toast, status, slider, toggle, chips, popMenu, popover, dropdown 
 
 hydrateIcons();
 
-// keep the playback bar above the bottom sheet, and fit the model into the space above the panels
+// keep the playback bar above the bottom sheet (the sheet floats over the 3D view, which never moves)
 function updateInset() {
-  const sh = $('#sheet');
+  const sh = $('#sheet'), cl = document.body.classList;
   const land = matchMedia('(orientation: landscape) and (min-width: 700px)').matches;
-  const open = !sh.hidden && !land && !document.body.classList.contains('photo');
-  const hpx = open ? sh.offsetHeight : 0;
-  document.body.style.setProperty('--sheet-h', `${hpx}px`);
-  viewer.setBottomInset(open ? Math.max(0, innerHeight - sh.getBoundingClientRect().top + 8) : 0);
+  const open = !sh.hidden && !land && !cl.contains('photo') && !cl.contains('ui-hidden');
+  document.body.style.setProperty('--sheet-h', `${open ? sh.offsetHeight : 0}px`);
 }
 new ResizeObserver(() => updateInset()).observe($('#sheet'));
 
@@ -833,7 +831,12 @@ function shot(opts) {
   platform.saveFile(`${(S.modelName || 'screenshot').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.png`, url, 'image/png');
 }
 $('#btnResetView').onclick = () => { if (!avatar.active && !pose.gizmo.dragging) viewer.controls.enabled = true; viewer.viewPreset('front', true); };
-$('#btnHideUi').onclick = () => { const on = document.body.classList.toggle('ui-hidden'); setIcon($('#btnHideUi'), on ? 'eyeOff' : 'eye'); };
+$('#btnHideUi').onclick = () => {
+  const on = document.body.classList.toggle('ui-hidden');
+  setIcon($('#btnHideUi'), on ? 'eyeOff' : 'eye');
+  viewer.resetGesture(); // a finger that was on a panel never lifts on the canvas
+  updateInset();
+};
 $('#btnPhoto').onclick = () => enterPhoto();
 $('#titlePill').onclick = () => openLibrary();
 
