@@ -1,7 +1,7 @@
 // Renderer, orbit camera, configurable multi-light rig, backgrounds, floor and screenshots.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { findBackground, paintCanvas, createGalaxy, DEFAULT_BACKGROUND } from './backgrounds.js';
+import { findBackground, createBackdrop, setThumbRenderer, DEFAULT_BACKGROUND } from './backgrounds.js';
 
 export const LIGHT_TYPES = {
   directional: 'Directional', point: 'Point', spot: 'Spot', hemisphere: 'Hemisphere', ambient: 'Ambient (shadows)',
@@ -102,9 +102,9 @@ export class Viewer {
     this.focus = new THREE.Vector3(0, 0.9, 0);
     this.focusRadius = 1;
     this.bg = DEFAULT_BACKGROUND;
-    this.galaxy = createGalaxy();
-    this.galaxy.visible = false;
-    this.scene.add(this.galaxy);
+    setThumbRenderer(this.renderer);
+    this.backdrop = createBackdrop();
+    this.scene.add(this.backdrop);
     this.floorMode = 'shadow';
     this.floorColor = '#2a2f40';
     this.buildFloor();
@@ -128,13 +128,12 @@ export class Viewer {
   applyInset() {
     this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
-    this.galaxy?.setCenterY(0.5);
   }
 
   frame() {
     const dt = Math.min(this.clock.getDelta(), 0.1);
     if (this.tween) this.stepTween(dt);
-    if (this.galaxy.visible) this.galaxy.update(dt);
+    if (this.backdrop.visible) this.backdrop.tick(this.renderer, dt);
     for (const f of this.onBeforeRender) f(dt);
     this.controls.update();
     this.limitCamera();
@@ -294,18 +293,12 @@ export class Viewer {
   get transparentBackground() { return this.bg === 'Transparent'; }
   applyBackground() {
     const bg = findBackground(this.bg);
-    if (this.bgTexture) { this.bgTexture.dispose(); this.bgTexture = null; }
     this.scene.background = null;
-    this.galaxy.visible = bg.kind === 'shader';
+    this.backdrop.set(bg);
     const clear = bg.kind === 'none';
     this.renderer.setClearColor(0x000000, clear ? 0 : 1);
     document.body.style.background = clear ? 'repeating-conic-gradient(#2a2f3d 0% 25%, #1b1f2a 0% 50%) 0 0 / 24px 24px' : '';
     if (bg.kind === 'color') this.scene.background = new THREE.Color(bg.color);
-    if (bg.kind === 'paint') {
-      const t = new THREE.CanvasTexture(paintCanvas(bg, this.camera.aspect, Math.max(this.canvas.width, this.canvas.height, 1024)));
-      t.colorSpace = THREE.SRGBColorSpace;
-      this.scene.background = this.bgTexture = t;
-    }
   }
 
   // ---------- floor ----------
@@ -336,13 +329,15 @@ export class Viewer {
   screenshot({ scale = 1, transparent = false, aspect = null } = {}) {
     const r = this.renderer;
     const prevBg = this.scene.background, prevRatio = r.getPixelRatio();
-    const prevFloor = this.floor.visible, prevMarkers = this.markers.visible, prevGalaxy = this.galaxy.visible;
+    const prevFloor = this.floor.visible, prevMarkers = this.markers.visible, prevBackdrop = this.backdrop.visible;
     this.markers.visible = false;
-    if (transparent) { this.scene.background = null; this.galaxy.visible = false; r.setClearColor(0, 0); this.floor.visible = false; }
+    if (transparent) { this.scene.background = null; this.backdrop.visible = false; r.setClearColor(0, 0); this.floor.visible = false; }
     r.setPixelRatio(prevRatio * scale);
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     r.setSize(w, h, false);
+    if (this.backdrop.visible) this.backdrop.renderFull(r);
     r.render(this.scene, this.camera);
+    this.backdrop.endFull();
     let url;
     if (aspect) {
       const W = this.canvas.width, H = this.canvas.height;
@@ -351,7 +346,7 @@ export class Viewer {
       c.getContext('2d').drawImage(this.canvas, (W - cw) / 2, (H - ch) / 2, cw, ch, 0, 0, cw, ch);
       url = c.toDataURL('image/png');
     } else url = this.canvas.toDataURL('image/png');
-    this.scene.background = prevBg; this.floor.visible = prevFloor; this.markers.visible = prevMarkers; this.galaxy.visible = prevGalaxy;
+    this.scene.background = prevBg; this.floor.visible = prevFloor; this.markers.visible = prevMarkers; this.backdrop.visible = prevBackdrop;
     r.setPixelRatio(prevRatio); r.setSize(w, h, false);
     this.applyBackground();
     return url;
