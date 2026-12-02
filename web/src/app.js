@@ -7,7 +7,7 @@ import { toonGlobals } from './toon.js';
 import { PoseTool, SpringBones, BODY_PARTS, FINGER_PARTS } from './pose.js';
 import * as platform from './platform.js';
 import { initMusic } from './music.js';
-import { fetchRoster, fetchExtraRoster, isExtraId, fetchCharacter, downloadCharacter, downloadWeapon } from './encore.js';
+import { fetchRoster, fetchExtraRoster, isExtraId, extraBase, fetchCharacter, addExtraModels, downloadCharacter, downloadWeapon } from './encore.js';
 import { icon, hydrateIcons } from './icons.js';
 import { BACKGROUNDS, DEFAULT_BACKGROUND, backgroundThumb } from './backgrounds.js';
 import { Avatar } from './avatar.js';
@@ -125,8 +125,10 @@ function disposeModel() {
 
 function defaultAnim() {
   const all = S.cat.charAnims;
-  const pick = (re) => all.find((p) => re.test(p));
-  return pick(/\/CommonAnim\/Stand1\.ueanim$/i) ?? pick(/UiAnim\/Team_Stand1\.ueanim$/i) ?? pick(/\/Stand\d+\.ueanim$/i) ?? pick(/Stand/i) ?? all.find((p) => !/RibbonAnim/i.test(p)) ?? null;
+  // never a cloth-only clip (RibbonAnim): it leaves the body in its T-pose with only hair and cloth moving
+  const body = all.filter((p) => !/RibbonAnim/i.test(p));
+  const pick = (re) => body.find((p) => re.test(p));
+  return pick(/\/CommonAnim\/Stand1\.ueanim$/i) ?? pick(/UiAnim\/Team_Stand1\.ueanim$/i) ?? pick(/\/Stand\d+\.ueanim$/i) ?? pick(/Stand/i) ?? body.find((p) => !/PoseDriver|PoseAsset/i.test(p)) ?? null;
 }
 
 // ---------------------------------------------------------------- animation
@@ -867,7 +869,8 @@ const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[^a-z0-9]/
 // The roster entry a library model belongs to (downloads are named "Name" or "Name · Variant"; imports after the zip)
 function rosterMatch(m) {
   const info = libInfo[m.id];
-  if (info?.charId && roster) return roster.find((r) => r.id === info.charId) ?? null;
+  // outfits / forms from encore.moe's 3D Viewer page belong to their character
+  if (info?.charId && roster) { const id = extraBase.get(info.charId) ?? info.charId; return roster.find((r) => r.id === id) ?? null; }
   if (!roster) return null;
   const n = norm(m.name);
   return roster.filter((r) => norm(r.name) && n.startsWith(norm(r.name))).sort((a, b) => b.name.length - a.name.length)[0] ?? null;
@@ -1070,9 +1073,9 @@ async function renderStoreList() {
   // Models on encore.moe's 3D Viewer page that are not on the character list yet (big file, so after the list shows)
   if (!extrasLoaded) {
     extrasLoaded = true;
-    fetchExtraRoster(roster.map((r) => r.name)).then((extra) => {
+    fetchExtraRoster(roster.filter((r) => !r.extra)).then((extra) => {
       roster = [...extra, ...roster.filter((r) => !r.extra)];
-      for (const m of libModels) { const r = rosterMatch(m); if (r?.extra) have.add(r.id); }
+      have.clear(); for (const m of libModels) { const id = rosterMatch(m)?.id; if (id != null) have.add(id); }
       if (storeView === 'list' && !$('#store').hidden && body.contains(grid)) { drawFilters(); fill(); }
     }).catch(() => { extrasLoaded = false; });
   }
@@ -1083,7 +1086,11 @@ async function renderStoreDetail(r) {
   $('#storeTitle').textContent = r.name;
   body.replaceChildren(h('p', { class: 'hint' }, 'Loading character data…'));
   let ch;
-  try { ch = await fetchCharacter(r.id); } catch (e) { body.replaceChildren(h('p', { class: 'hint' }, 'Error: ' + e.message)); return; }
+  try {
+    ch = await fetchCharacter(r.id);
+    if (!r.extra) await addExtraModels(ch, roster.filter((x) => !x.extra)); // outfits / forms from the 3D Viewer page
+  } catch (e) { body.replaceChildren(h('p', { class: 'hint' }, 'Error: ' + e.message)); return; }
+  if (storeView !== 'detail' || $('#storeTitle').textContent !== r.name) return; // the user moved on while it loaded
   if (!ch.variants.length) { body.replaceChildren(h('p', { class: 'hint' }, 'This character has no 3D model on encore.moe yet.')); return; }
   const weapons = ch.equips.filter((e) => e.kind === 'weapon');
   const props = ch.equips.filter((e) => e.kind === 'prop');
@@ -1103,6 +1110,7 @@ async function renderStoreDetail(r) {
       weapons.length ? h('h3', {}, 'Weapon') : null,
       weapons.length ? h('select', { class: 'full', onchange: (e) => { weapon = e.target.value === '' ? null : +e.target.value; } },
         h('option', { value: '' }, 'No weapon'), weapons.map((w) => h('option', { value: String(w.id), selected: w.id === weapon }, `${w.name}${w.anims.length ? ` (${w.anims.length} anim.)` : ''}`))) : null,
+      v.viewer && !r.extra ? h('p', { class: 'hint' }, 'This model is from encore.moe’s 3D Viewer page, not its character list, so its name and pieces may change.') : null,
       r.extra ? h('p', { class: 'hint' }, 'This model is from encore.moe’s 3D Viewer and is not on its character list yet, so names and pieces may change when the character is released.') : null,
       h('p', { class: 'hint' }, 'A character is usually 100–300 MB. Use Wi‑Fi if you can. Once downloaded it works offline. You can delete its combat animations later in Library › Storage.'),
     ].filter(Boolean));
