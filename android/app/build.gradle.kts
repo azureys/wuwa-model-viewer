@@ -5,13 +5,15 @@ plugins {
 
 android {
     namespace = "moe.wuwaviewer"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "moe.wuwaviewer"
         minSdk = 26
         targetSdk = 35
         versionCode = 27
         versionName = "1.26"
+        // AR (Filament + ARCore) ships native code: phones only
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     buildTypes {
         release {
@@ -38,4 +40,6 @@ tasks.named("preBuild") { dependsOn(copyWeb) }
 dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
+    // "View in your room" AR screen (ARCore + Filament)
+    implementation("io.github.sceneview:arsceneview:2.3.4")
 }

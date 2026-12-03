@@ -14,6 +14,7 @@ import a `.zip` you downloaded yourself.
 - Face: every morph target, with search.
 - Lights: as many as you want (directional, point, spot, hemisphere, ambient), color, intensity, position, shadows, presets.
 - Scene: 11 animated backgrounds (Studio, Nebula, Galaxy, Sakura, Aurora, Moonlit sea, Lanterns, Fireflies, Rainy night, Snowfall, Deep sea) drawn by light shaders at reduced resolution and 30 fps, plus Black, White and Transparent; floor; PNG screenshots (also transparent).
+- AR, "View in your room" (cube button): freezes the character as shown (pose, expression, outfit, hidden pieces, weapon) into a static model and places it in the room through the camera, at real size. Android: the app's own ARCore screen (`ArActivity`, SceneView) gets a .glb; tap the floor to place, drag to move, pinch to resize, twist to turn. iPhone: a .usdz opened in AR Quick Look (or the share sheet / Files when Quick Look can't open from the home-screen app). `web/src/ar.js` does the baking.
 - Background music: the character select theme (`web/audio/bgm.mp3`), looped seamlessly with Web Audio.
 
 ## Downloading characters
