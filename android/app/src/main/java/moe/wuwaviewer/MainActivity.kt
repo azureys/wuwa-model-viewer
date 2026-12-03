@@ -374,7 +374,35 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun saveText(name: String, text: String, mime: String) = save(name, text.toByteArray(), mime)
+
+        // AR: the page streams a .glb of the posed character in base64 chunks, then opens the AR screen.
+        @JavascriptInterface
+        fun arBegin() {
+            synchronized(arLock) {
+                arOut?.close()
+                arOut = java.io.FileOutputStream(arFile.apply { parentFile?.mkdirs() })
+            }
+        }
+
+        @JavascriptInterface
+        fun arChunk(b64: String) {
+            synchronized(arLock) { arOut?.write(Base64.decode(b64, Base64.DEFAULT)) }
+        }
+
+        @JavascriptInterface
+        fun arOpen(title: String) {
+            synchronized(arLock) { arOut?.close(); arOut = null }
+            runOnUiThread {
+                startActivity(Intent(this@MainActivity, ArActivity::class.java)
+                    .putExtra(ArActivity.EXTRA_FILE, arFile.path)
+                    .putExtra(ArActivity.EXTRA_TITLE, title))
+            }
+        }
     }
+
+    private val arLock = Any()
+    private var arOut: java.io.FileOutputStream? = null
+    private val arFile by lazy { File(cacheDir, "ar/character.glb") }
 
     private fun save(name: String, bytes: ByteArray, mime: String) {
         thread {

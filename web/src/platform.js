@@ -103,6 +103,37 @@ function dataUrlToBlob(url, mime) {
   return new Blob([b], { type: mime });
 }
 
+// ---- AR ("View in your room")
+// 'native' = the Android app's ARCore screen, 'quicklook' = iPhone AR Quick Look, 'share' = iPhone without
+// Quick Look from this page (share sheet → Quick Look / Files), null = no AR here (the model is downloaded).
+export function arMode(quickLookOk) {
+  if (isAndroid) return typeof native.arBegin === 'function' ? 'native' : null;
+  if (isIOS) return quickLookOk ? 'quicklook' : 'share';
+  return null;
+}
+// Hand a .glb to the Android AR screen in chunks (the JS bridge only carries strings).
+export async function openNativeAR(bytes, title) {
+  native.arBegin();
+  const CH = 3 * 512 * 1024; // multiple of 3 so every chunk is standalone base64
+  for (let i = 0; i < bytes.length; i += CH) {
+    const part = bytes.subarray(i, i + CH);
+    let bin = '';
+    for (let j = 0; j < part.length; j += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(j, j + 0x8000));
+    native.arChunk(btoa(bin));
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  native.arOpen(title);
+}
+// iPhone fallback: the share sheet previews a .usdz in Quick Look (with its AR tab) and can save it to Files.
+export async function shareFile(name, bytes, mime) {
+  const file = new File([bytes], name, { type: mime });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return true; } catch (e) { if (e?.name === 'AbortError') return true; }
+  }
+  download(name, new Blob([bytes], { type: mime }));
+  return false;
+}
+
 // Pick a local file (WebView file chooser on Android, Files/Photos picker on iPhone).
 export function pickFile(accept) {
   return new Promise((resolve) => {

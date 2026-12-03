@@ -13,6 +13,7 @@ import { BACKGROUNDS, DEFAULT_BACKGROUND, backgroundThumb } from './backgrounds.
 import { Avatar } from './avatar.js';
 import { FaceExpression, PRESETS } from './expressions.js';
 import { FX_DEFAULTS, FILTERS } from './postfx.js';
+import { exportGLB, exportUSDZ, quickLookSupported, openQuickLook } from './ar.js';
 import { $, h, toast, status, slider, toggle, chips, popMenu, popover, dropdown } from './ui.js';
 
 hydrateIcons();
@@ -846,6 +847,52 @@ $('#btnHideUi').onclick = () => {
   updateInset();
 };
 $('#btnPhoto').onclick = () => enterPhoto();
+// ---- AR: put the character, as it is right now, in the room through the camera
+let arBusy = false, arCard = null;
+function closeArCard() { if (!arCard) return; URL.revokeObjectURL(arCard.url); arCard.el.remove(); arCard = null; }
+async function viewInAR() {
+  if (!S.rig) { toast('Open a character first'); return; }
+  if (arBusy) return;
+  closeArCard();
+  const mode = platform.arMode(quickLookSupported());
+  const fileBase = (S.modelName || 'character').replace(/[\\/:*?"<>|]/g, '_');
+  arBusy = true;
+  status('Preparing AR…');
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  try {
+    if (mode === 'quicklook' || mode === 'share') {
+      const { data } = await exportUSDZ(viewer.world, { maxTex: 2048 });
+      status(null);
+      showArCard(new Blob([data], { type: 'model/vnd.usdz+zip' }), `${fileBase}.usdz`, mode);
+    } else {
+      const { data } = await exportGLB(viewer.world, { maxTex: 2048 });
+      if (mode === 'native') { status('Opening AR…'); await platform.openNativeAR(data, S.modelName || 'Character'); }
+      else platform.saveFile(`${fileBase}.glb`, data, 'model/gltf-binary');
+      status(null);
+    }
+  } catch (e) {
+    console.error(e);
+    status(null);
+    toast('AR failed: ' + (e.message ?? e), 4000);
+  } finally { arBusy = false; }
+}
+// iPhone: AR Quick Look only opens from a fresh tap, so the export ends with a "ready" card.
+function showArCard(blob, name, mode) {
+  const url = URL.createObjectURL(blob);
+  const mb = (blob.size / 1048576).toFixed(1);
+  const el = h('div', { class: 'ar-card glass', id: 'arCard' },
+    h('div', { class: 'ar-head' }, h('b', {}, 'Ready for AR'), h('button', { class: 'icon ghost', title: 'Close', onclick: closeArCard }, icon('close'))),
+    h('p', { class: 'sub' }, mode === 'quicklook'
+      ? `Point the camera at the floor, then tap to place. Pinch to resize, drag to move. (${mb} MB)`
+      : `Open it from the share sheet: the preview has an AR tab, or "Save to Files" to open it later. (${mb} MB)`),
+    h('div', { class: 'ar-actions' },
+      mode === 'quicklook' ? h('button', { class: 'primary', onclick: () => openQuickLook(url) }, icon('cube'), 'View in your room') : null,
+      h('button', { class: mode === 'quicklook' ? 'btn glass' : 'primary', onclick: () => platform.shareFile(name, blob, 'model/vnd.usdz+zip') }, icon('download'), mode === 'quicklook' ? 'Save .usdz' : 'Open / save .usdz')));
+  document.body.append(el);
+  arCard = { el, url };
+}
+$('#btnAR').onclick = viewInAR;
+
 $('#titlePill').onclick = () => openLibrary();
 
 // ---- Look
@@ -1333,7 +1380,7 @@ if (platform.isIOS && !platform.isStandalone) {
 })();
 document.addEventListener('visibilitychange', () => { if (S.modelId) platform.store.set('lastModel', S.modelId); });
 initMusic();
-window.__dbg = { S, viewer, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
+window.__dbg = { S, viewer, viewInAR, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
 // Android back button: close the open layer first
 window.__wuwaBack = () => {
   if (popover.close) { popover.close(); return true; }

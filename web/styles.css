@@ -57,6 +57,8 @@ body.solid { --glass-tint: rgba(24, 27, 38, .97); }
 #weaponName { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 499px) { #weaponName { display: none; } #weaponPill { min-width: 0; padding: 0 9px 0 11px; } #topbar, .tb-right { gap: 6px; } #topbar .icon { min-width: 40px; height: 40px; padding: 0 8px; } #titlePill, #weaponPill { height: 40px; } }
 #weaponSelect { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
+@media (max-width: 430px) { #topbar { padding-left: 8px; padding-right: 8px; } #topbar, .tb-right { gap: 5px; } #topbar .icon { min-width: 36px; height: 36px; padding: 0 7px; } #titlePill, #weaponPill { height: 36px; } #titlePill { padding-right: 10px; } #weaponPill { flex: none; padding: 0 8px 0 10px; gap: 3px; } }
+.tb-right { flex: none; }
 #title { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; }
 
 /* ------------------------------------------------------------------ floating tab bar */
@@ -345,3 +347,12 @@ body.avatar #view { touch-action: none; }
 .expr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 6px; margin: 8px 0 10px; }
 .chip.expr { display: flex; flex-direction: column; align-items: center; gap: 2px; border-radius: 14px; padding: 8px 4px 7px; font-size: 11.5px; line-height: 1.15; text-align: center; }
 .chip.expr .emo { font-size: 22px; line-height: 1.1; }
+
+/* ------------------------------------------------------------------ AR */
+.ar-card { position: absolute; left: 50%; top: calc(64px + var(--safe-t)); transform: translateX(-50%); width: min(360px, calc(100% - 32px)); z-index: 12; padding: 14px 16px 16px; border-radius: 22px; display: flex; flex-direction: column; gap: 10px; }
+.ar-card .ar-head { display: flex; align-items: center; justify-content: space-between; }
+.ar-card .ar-head b { font-size: 16px; }
+.ar-card .ar-head .icon { min-width: 34px; height: 34px; }
+.ar-card .sub { margin: 0; font-size: 13px; opacity: .8; line-height: 1.4; }
+.ar-card .ar-actions { display: flex; flex-direction: column; gap: 8px; }
+.ar-card .ar-actions .btn { border-radius: 999px; padding: 11px 16px; font-weight: 600; }
