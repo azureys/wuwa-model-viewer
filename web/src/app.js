@@ -13,7 +13,7 @@ import { BACKGROUNDS, DEFAULT_BACKGROUND, backgroundThumb } from './backgrounds.
 import { Avatar } from './avatar.js';
 import { FaceExpression, PRESETS } from './expressions.js';
 import { FX_DEFAULTS, FILTERS } from './postfx.js';
-import { exportGLB, exportUSDZ, quickLookSupported, openQuickLook } from './ar.js';
+import { beginCapture, captureFrame, captureToGLB, captureToUSDZ, quickLookSupported, openQuickLook } from './ar.js';
 import { $, h, toast, status, slider, toggle, chips, popMenu, popover, dropdown } from './ui.js';
 
 hydrateIcons();
@@ -1119,6 +1119,30 @@ $('#btnPhoto').onclick = () => enterPhoto();
 // ---- AR: put the character, as it is right now, in the room through the camera
 let arBusy = false, arCard = null;
 function closeArCard() { if (!arCard) return; URL.revokeObjectURL(arCard.url); arCard.el.remove(); arCard = null; }
+// Record what is on screen for AR: one loop of the animation that is playing (every character steps through
+// its own animation, expression, blinking and physics exactly as in the viewer), or a single frame when
+// nothing plays (paused, pose tool, bind pose).
+const AR_FPS = 30, AR_MAX_SECONDS = 20;
+function captureForAR() {
+  const playing = actors.filter((a) => a.rig && !a.loading && a.root.visible && a.clip && a.playing && !a.bindPose && !(a === active && pose.active) && !(avatar.active && a === active));
+  const loop = playing.length ? Math.min(AR_MAX_SECONDS, Math.max(...playing.map((a) => a.duration / (a.speed || 1)))) : 0;
+  const frames = Math.max(1, Math.round(loop * AR_FPS) + (loop ? 1 : 0));
+  const saved = actors.map((a) => ({ a, time: a.time }));
+  const cap = beginCapture(viewer.world, { outline: look.outlineOn ? look.outline : 0 });
+  viewer.renderer.setAnimationLoop(null); // the viewer stands still while we step the scene ourselves
+  try {
+    if (frames > 1) for (const a of playing) { setTime(0, a); a.springs.reset(); }
+    for (let f = 0; f < frames; f++) {
+      if (frames > 1) for (const cb of viewer.onBeforeRender) cb(f === 0 ? 0 : 1 / AR_FPS);
+      captureFrame(cap);
+    }
+  } finally {
+    for (const { a, time } of saved) setTime(time, a);
+    viewer.clock.getDelta();
+    viewer.renderer.setAnimationLoop(() => viewer.frame());
+  }
+  return cap;
+}
 async function viewInAR() {
   if (!S.rig) { toast('Open a character first'); return; }
   if (arBusy) return;
@@ -1126,15 +1150,18 @@ async function viewInAR() {
   const mode = platform.arMode(quickLookSupported());
   const fileBase = (sceneName() || 'character').replace(/[\\/:*?"<>|]/g, '_');
   arBusy = true;
-  status('Preparing AR…');
+  status('Recording for AR…');
   await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
   try {
+    const cap = captureForAR();
+    status('Preparing AR…');
+    await new Promise((r) => setTimeout(r, 0));
     if (mode === 'quicklook' || mode === 'share') {
-      const { data } = await exportUSDZ(viewer.world, { maxTex: 2048 });
+      const data = await captureToUSDZ(cap, { fps: AR_FPS, maxTex: 2048 });
       status(null);
       showArCard(new Blob([data], { type: 'model/vnd.usdz+zip' }), `${fileBase}.usdz`, mode);
     } else {
-      const { data } = await exportGLB(viewer.world, { maxTex: 2048 });
+      const data = await captureToGLB(cap, { fps: AR_FPS, maxTex: 2048 });
       if (mode === 'native') { status('Opening AR…'); await platform.openNativeAR(data, sceneName() || 'Character'); }
       else platform.saveFile(`${fileBase}.glb`, data, 'model/gltf-binary');
       status(null);
@@ -1152,7 +1179,7 @@ function showArCard(blob, name, mode) {
   const el = h('div', { class: 'ar-card glass', id: 'arCard' },
     h('div', { class: 'ar-head' }, h('b', {}, 'Ready for AR'), h('button', { class: 'icon ghost', title: 'Close', onclick: closeArCard }, icon('close'))),
     h('p', { class: 'sub' }, mode === 'quicklook'
-      ? `Point the camera at the floor, then tap to place. Pinch to resize, drag to move. (${mb} MB)`
+      ? `Point the camera at the floor, then tap to place. Pinch to resize, drag to move. The animation plays in a loop. (${mb} MB)`
       : `Open it from the share sheet: the preview has an AR tab, or "Save to Files" to open it later. (${mb} MB)`),
     h('div', { class: 'ar-actions' },
       mode === 'quicklook' ? h('button', { class: 'primary', onclick: () => openQuickLook(url) }, icon('cube'), 'View in your room') : null,
@@ -1678,7 +1705,7 @@ if (platform.isIOS && !platform.isStandalone) {
 })();
 document.addEventListener('visibilitychange', () => { if (S.modelId) platform.store.set('lastModel', S.modelId); });
 initMusic();
-window.__dbg = { S, actors, setActive, openModel, removeActor, arrangeRow, viewer, viewInAR, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
+window.__dbg = { S, actors, setActive, openModel, removeActor, arrangeRow, viewer, viewInAR, captureForAR, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
 // Android back button: close the open layer first
 window.__wuwaBack = () => {
   if (popover.close) { popover.close(); return true; }

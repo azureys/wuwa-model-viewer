@@ -52,6 +52,9 @@ class ArActivity : ComponentActivity() {
     private var scale = 1f
     private var yaw = 0f
     private var sawPlane = false
+    private var animated = false
+    private var paused = false
+    private lateinit var pauseBtn: TextView
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,6 +104,8 @@ class ArActivity : ComponentActivity() {
         sizeBtn = pill("Real size", 14f) { setScale(1f) }
         row.addView(sizeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { setMargins(dp(5), 0, dp(5), 0) })
         row.addView(pill("Turn to me", 14f) { faceCamera() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { setMargins(dp(5), 0, dp(5), 0) })
+        pauseBtn = pill("Pause", 14f) { togglePause() }
+        row.addView(pauseBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { setMargins(dp(5), 0, dp(5), 0) })
         bottom.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
         root.addView(bottom, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(20)) })
 
@@ -126,7 +131,10 @@ class ArActivity : ComponentActivity() {
         // the model loads while ARCore looks for the floor
         try {
             val instance = arView.modelLoader.createModelInstance(file)
-            model = ModelNode(modelInstance = instance, autoAnimate = false).apply { isShadowCaster = true }
+            // the recorded loop (animation, physics, expression) plays by itself
+            model = ModelNode(modelInstance = instance, autoAnimate = true).apply { isShadowCaster = true }
+            animated = (model?.animator?.animationCount ?: 0) > 0
+            updateUi()
         } catch (e: Exception) {
             hint.text = "Could not load the character: ${e.message}"
         }
@@ -147,6 +155,8 @@ class ArActivity : ComponentActivity() {
         }
         sizeBtn.text = if (scale == 1f) "Real size" else "${(scale * 100).roundToInt()}% · Real size"
         sizeBtn.alpha = if (anchorNode != null) 1f else 0.5f
+        pauseBtn.visibility = if (animated) View.VISIBLE else View.GONE
+        pauseBtn.text = if (paused) "Play" else "Pause"
     }
 
     private fun hitFloor(x: Float, y: Float): HitResult? =
@@ -170,6 +180,13 @@ class ArActivity : ComponentActivity() {
             node.anchor = anchor
             old.detach()
         }
+        updateUi()
+    }
+
+    private fun togglePause() {
+        val m = model ?: return
+        paused = !paused
+        for (i in 0 until m.animator.animationCount) m.setAnimationSpeed(i, if (paused) 0f else 1f)
         updateUi()
     }
 
