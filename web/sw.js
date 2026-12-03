@@ -1,7 +1,7 @@
 // Offline app shell for the iPhone / browser version. Models are not here: they live in IndexedDB.
 // The block between the AUTO markers is written by tools/gen-sw.mjs (run it after changing web/).
 // AUTO-BEGIN
-const VERSION = '366c57239bcf';
+const VERSION = '54f2550ea559';
 const ASSETS = [
  "./",
  "./audio/bgm.mp3",
@@ -22,6 +22,7 @@ const ASSETS = [
  "./src/png.js",
  "./src/pngworker.js",
  "./src/pose.js",
+ "./src/postfx.js",
  "./src/source.js",
  "./src/toon.js",
  "./src/ueformat.js",

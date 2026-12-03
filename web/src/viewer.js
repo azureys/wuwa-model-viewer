@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
 import { findBackground, createBackdrop, setThumbRenderer, DEFAULT_BACKGROUND } from './backgrounds.js';
+import { PostFX } from './postfx.js';
 
 export const LIGHT_TYPES = {
   directional: 'Directional', point: 'Point', spot: 'Spot', hemisphere: 'Hemisphere', ambient: 'Ambient (shadows)',
@@ -109,6 +110,7 @@ export class Viewer {
     this.floorColor = '#2a2f40';
     this.buildFloor();
     this.onBeforeRender = [];
+    this.fx = new PostFX(this.renderer);
     this.resize();
     window.addEventListener('resize', () => this.resize());
     this.clock = new THREE.Clock();
@@ -138,7 +140,15 @@ export class Viewer {
     this.controls.update();
     this.limitCamera();
     this.updateFollowLights();
-    this.renderer.render(this.scene, this.camera);
+    this.draw(dt);
+  }
+  // One frame to the canvas, through the photo effects when any is on.
+  draw(dt = 0) {
+    const fx = this.fx.active && !this.renderer.xr.isPresenting;
+    this.backdrop.setLinear(fx);
+    if (!fx) { this.renderer.render(this.scene, this.camera); return; }
+    // keep the orbit pivot (the character, or the face in face framing) in focus
+    this.fx.render(this.scene, this.camera, { focus: this.camera.position.distanceTo(this.controls.target), dt });
   }
 
   // ---------- camera ----------
@@ -336,7 +346,7 @@ export class Viewer {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     r.setSize(w, h, false);
     if (this.backdrop.visible) this.backdrop.renderFull(r);
-    r.render(this.scene, this.camera);
+    this.draw();
     this.backdrop.endFull();
     let url;
     if (aspect) {
