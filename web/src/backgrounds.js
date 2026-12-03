@@ -489,11 +489,17 @@ void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 const SHOW_VERT = /* glsl */`
 varying vec2 vUv;
 void main() { vUv = uv; gl_Position = vec4(position.xy, 0.9999, 1.0); }`;
-// shows the low-res image as is (no colour conversion: it already holds display values)
+// shows the low-res image as is (no colour conversion: it already holds display values), or converted
+// to linear when the frame goes through the post-processing effects (they work in linear colour)
 const SHOW_FRAG = /* glsl */`
 uniform sampler2D map;
+uniform float uLinear;
 varying vec2 vUv;
-void main() { gl_FragColor = texture2D(map, vUv); }`;
+void main() {
+  vec4 c = texture2D(map, vUv);
+  if (uLinear > 0.5) c.rgb = mix(c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, c.rgb));
+  gl_FragColor = c;
+}`;
 
 const quad = new THREE.PlaneGeometry(2, 2);
 const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -531,7 +537,7 @@ function drawInto(renderer, target, id, time) {
 export function createBackdrop() {
   const target = new THREE.WebGLRenderTarget(2, 2, { depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter });
   let full = null;
-  const show = new THREE.ShaderMaterial({ uniforms: { map: { value: target.texture } }, vertexShader: SHOW_VERT, fragmentShader: SHOW_FRAG, depthTest: false, depthWrite: false });
+  const show = new THREE.ShaderMaterial({ uniforms: { map: { value: target.texture }, uLinear: { value: 0 } }, vertexShader: SHOW_VERT, fragmentShader: SHOW_FRAG, depthTest: false, depthWrite: false });
   const mesh = new THREE.Mesh(quad, show);
   mesh.frustumCulled = false;
   mesh.renderOrder = -1000;
@@ -545,6 +551,7 @@ export function createBackdrop() {
     if (t.width !== w || t.height !== h) { t.setSize(w, h); return true; }
     return false;
   }
+  mesh.setLinear = (on) => { show.uniforms.uLinear.value = on ? 1 : 0; };
   mesh.set = (bg) => {
     id = bg.kind === 'shader' ? bg.scene : null;
     mesh.visible = !!id;
