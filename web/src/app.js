@@ -11,6 +11,7 @@ import { fetchRoster, fetchExtraRoster, isExtraId, extraBase, fetchCharacter, ad
 import { icon, hydrateIcons } from './icons.js';
 import { BACKGROUNDS, DEFAULT_BACKGROUND, backgroundThumb } from './backgrounds.js';
 import { Avatar } from './avatar.js';
+import { FaceExpression, PRESETS } from './expressions.js';
 import { $, h, toast, status, slider, toggle, chips, popMenu, popover, dropdown } from './ui.js';
 
 hydrateIcons();
@@ -31,6 +32,12 @@ if (new URLSearchParams(location.search).has('dev')) window.__viewer = viewer; /
 // One of them is the active one: the panels, the player bar, the weapon picker and the pose tool all
 // work on it. S reads and writes the active actor's fields, so panel code can keep saying S.rig, S.animPath…
 let actorSeq = 0;
+// every character holds its own expression; intensity and blinking are one shared preference
+function newFace() {
+  const f = new FaceExpression(), saved = platform.store.get('face', null);
+  if (saved) { f.intensity = saved.intensity ?? 1; f.autoBlink = saved.blink ?? true; }
+  return f;
+}
 function newActor() {
   const root = new THREE.Group(); // placed in the world: position and turn of this character in the scene
   return {
@@ -40,7 +47,7 @@ function newActor() {
     weapon: null, usesWeapon: false,      // the weapon picked in the top bar; whether the current animation holds one
     animPath: null, clip: null, ribbonPath: null, time: 0, duration: 0, playing: true, loop: true, speed: 1,
     inPlace: false, animFace: true, autoRibbon: true, bindPose: false,
-    morphValues: new Map(), curves: [],
+    face: newFace(), faceMorphs: [], curves: [],
   };
 }
 const ACTOR_KEYS = Object.keys(newActor()).filter((k) => !['id', 'root', 'springs', 'loading', 'gen', 'place', 'box', 'flashT'].includes(k));
@@ -49,7 +56,7 @@ const NO_ACTOR = newActor(); // stands in while the scene is empty
 let active = null;
 const cur = () => active ?? NO_ACTOR;
 const MAX_ACTORS = platform.isMobile ? 4 : 6;
-const S = { mode: 'menu', animFilter: '', morphFilter: '', tab: null, cutMode: false };
+const S = { mode: 'menu', animFilter: '', tab: null, cutMode: false };
 for (const k of ACTOR_KEYS) Object.defineProperty(S, k, { get: () => cur()[k], set: (v) => { cur()[k] = v; }, enumerable: true });
 
 const pose = new PoseTool(viewer, (why) => { if (why === 'select' && S.tab === 'pose') renderTab(); });
@@ -118,10 +125,19 @@ async function openModel(id, name, { add = false, place = null, makeActive = tru
     const rig = new Rig(name);
     a.rig = rig;
     a.root.add(rig.group);
-    await rig.addModel(pkg, a.cat.main.path, { onStatus: status, label: 'Character' });
-    for (const p of a.cat.parts) { if (stale()) return null; await rig.addModel(pkg, p.path, { onStatus: status, label: p.name }); }
+    // Read every piece, its textures and the first animation all at once; then assemble in order.
+    const first = defaultAnim(a);
+    if (first) {
+      loadAnim(pkg, first).catch(() => {});
+      const rib = ribbonFor(first, a.cat.charAnims);
+      if (rib) loadAnim(pkg, rib).catch(() => {});
+    }
+    const pieces = [a.cat.main, ...a.cat.parts].map((p) => Rig.prepare(pkg, p.path));
+    await rig.addModel(pkg, a.cat.main.path, { onStatus: status, label: 'Character', prepared: pieces[0] });
+    for (const [i, p] of a.cat.parts.entries()) { if (stale()) return null; await rig.addModel(pkg, p.path, { onStatus: status, label: p.name, prepared: pieces[i + 1] }); }
     if (stale()) return null;
     a.mixer = new THREE.AnimationMixer(rig.space);
+    a.faceMorphs = rig.morphMeta.filter((m) => /(Face|Eye)$/i.test(m.group)).map((m) => m.name);
     a.springs.setRig(rig);
     if (a === active) pose.setRig(rig);
     // props sharing the body skeleton are skinned to it; others get their own rig
@@ -130,7 +146,6 @@ async function openModel(id, name, { add = false, place = null, makeActive = tru
     setupWeapon(a);
     restoreModelPrefs(a);
     // default animation: an idle from the menu set
-    const first = defaultAnim(a);
     if (first) await playAnim(first, a);
     if (stale()) return null;
     // the character's size as it stands in its idle (the bind pose is often shorter), in its own space
@@ -174,7 +189,7 @@ function disposeActor(a) {
   const base = a.pkg?.base;
   a.rig = null; a.mixer = null; a.extras = []; a.weapon = null; a.animPath = null; a.clip = null; a.curves = []; a.box = null;
   a.pkg = null; a.cat = null; a.loading = false;
-  a.morphValues.clear(); a.springs.setRig(null);
+  a.face.set(null); a.faceMorphs = []; a.springs.setRig(null);
   if (a === active) { pose.setRig(null); pose.setActive(false); $('#player').hidden = true; $('#weaponPill').hidden = true; }
   if (base && !actors.some((o) => o !== a && o.pkg?.base === base)) clearTextureCache(base);
 }
@@ -252,7 +267,6 @@ function setActive(a, { quiet = false } = {}) {
   if (S.cutMode) setCutMode(false);
   active = a;
   pose.setRig(a?.rig ?? null);
-  avatar.manual = S.morphValues;
   $('#title').textContent = a ? a.modelName : '3D Viewer';
   setAvatar($('#titleAvatar'), a?.modelId ?? null, a?.modelName ?? '');
   $('#btnLoop').setAttribute('aria-pressed', String(S.loop));
@@ -550,17 +564,17 @@ function setTime(t, a = cur()) {
   for (const x of a.extras) if (x.visible) for (const p of x.pieces) p.mixer?.setTime(t);
 }
 
-function applyMorphs(a = cur()) {
+function applyMorphs(a = cur(), dt = 0) {
   if (!a.rig) return;
+  // a preset expression owns every face/eye morph; body correctives (Mor_ curves) still follow the animation
+  const preset = a.face.update(dt, a.faceMorphs);
   const fromCurves = new Map();
   if (a.animFace && !a.bindPose && a.curves.length) {
     const t = a.duration ? a.time % (a.duration + 1e-6) : 0;
     for (const c of a.curves) fromCurves.set(c.morph, sampleCurve(c, t));
   }
   for (const m of a.rig.morphMeta) {
-    const manual = a.morphValues.get(m.name) ?? 0;
-    const v = manual !== 0 ? manual : (fromCurves.get(m.name) ?? 0);
-    a.rig.setMorph(m.name, v);
+    a.rig.setMorph(m.name, preset?.get(m.name) ?? fromCurves.get(m.name) ?? 0);
   }
 }
 
@@ -585,7 +599,7 @@ viewer.onBeforeRender.push((dt) => {
       setTime(t, a);
       if (a === active) updatePlayer();
     }
-    applyMorphs(a);
+    applyMorphs(a, dt);
     a.root.updateMatrixWorld(true);
     stepSprings(a, dt);
   }
@@ -991,34 +1005,30 @@ function flashIsland(s, i) {
   const iv = setInterval(() => { setIslandHidden(s, i, n % 2 === 0 ? !was : was); if (++n >= 6) { clearInterval(iv); setIslandHidden(s, i, was); } }, 220);
 }
 
-// ---- Face / morph targets
+// ---- Face: preset expressions
 function renderFaceTab(body) {
-  body.append(h('h3', {}, 'Expressions (morphs)'));
-  body.append(toggle('Animation drives the face', S.animFace, (v) => { S.animFace = v; }));
-  const search = h('input', { type: 'search', placeholder: 'Search morphs…', value: S.morphFilter, oninput: (e) => { S.morphFilter = e.target.value; fill(); } });
-  body.append(h('div', { class: 'row' }, search, h('button', { class: 'btn', onclick: () => { S.morphValues.clear(); fill(); } }, 'Reset')));
-  body.append(h('p', { class: 'hint' }, 'Any value above 0 overrides the animation. Prefixes: E_ eyes, M_ mouth, B_ brows, Pupil pupils.'));
-  const list = h('div'); body.append(list);
-  const groupName = (m) => {
-    const g = m.group.replace(/^MI_/, '').replace(/^.*Md\d+/, '') || 'Other';
-    return { Face: 'Face', Eye: 'Eyes', Up: 'Upper clothes', Down: 'Lower clothes', Hair: 'Hair', Bangs: 'Bangs' }[g] ?? g;
+  if (!S.faceMorphs.length) { body.append(h('p', { class: 'hint' }, 'This model has no facial expressions.')); return; }
+  const pick = (id) => {
+    S.face.set(id);
+    if (id == null) S.animFace = true;
+    renderTab();
   };
-  function fill() {
-    list.replaceChildren();
-    if (!S.rig.morphMeta.length) { list.append(h('p', { class: 'hint' }, 'This model has no morphs.')); return; }
-    const f = S.morphFilter.trim().toLowerCase();
-    const groups = new Map();
-    for (const m of S.rig.morphMeta) {
-      if (f && !m.name.toLowerCase().includes(f)) continue;
-      const g = groupName(m); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m);
-    }
-    const order = ['Face', 'Eyes'];
-    for (const [g, ms] of [...groups].sort((a, b) => (order.indexOf(a[0]) + 1 || 9) - (order.indexOf(b[0]) + 1 || 9))) {
-      list.append(h('details', { open: order.includes(g) || !!f }, h('summary', {}, `${g} (${ms.length})`),
-        h('div', { class: 'inner' }, ms.map((m) => slider(m.name, { min: 0, max: 1, step: 0.01, value: S.morphValues.get(m.name) ?? 0, onInput: (v) => S.morphValues.set(m.name, v) })))));
-    }
-  }
-  fill();
+  body.append(h('div', { class: 'row' }, h('h3', { style: { flex: '1', margin: '0' } }, 'Expression'),
+    h('button', { class: 'chip small', onclick: () => gestureHint(viewer.toggleFaceFrame() === 'face' ? 'Face' : 'Full body') }, 'Zoom to face')));
+  const tile = (id, ic, label) => h('button', { class: 'chip expr', 'aria-pressed': String(S.face.id === id), onclick: () => pick(id) },
+    h('span', { class: 'emo' }, ic), h('span', {}, label));
+  body.append(h('div', { class: 'expr-grid' },
+    tile(null, '🎬', 'Animated'),
+    PRESETS.map((p) => tile(p.id, p.icon, p.label))));
+  if (S.face.active) {
+    body.append(slider('Intensity', { min: 0.2, max: 1.3, step: 0.05, value: S.face.intensity, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { S.face.intensity = v; savePrefsFace(); } }));
+    body.append(toggle('Blink', S.face.autoBlink, (v) => { S.face.autoBlink = v; savePrefsFace(); }));
+  } else body.append(h('p', { class: 'hint' }, 'The face follows the playing animation. Pick an expression to hold it.'));
+}
+// intensity and blinking are shared by every character in the scene
+function savePrefsFace() {
+  for (const a of actors) { a.face.intensity = S.face.intensity; a.face.autoBlink = S.face.autoBlink; }
+  platform.store.set('face', { intensity: S.face.intensity, blink: S.face.autoBlink });
 }
 
 // ---- Lights
@@ -1423,7 +1433,6 @@ platform.onFileSaved((msg) => toast(msg));
 
 // ---------------------------------------------------------------- avatar mode
 const avatar = new Avatar({ viewer });
-avatar.manual = S.morphValues;
 function showAllActors() { for (const a of actors) { a.root.visible = true; setPlace(a, a.place); } updateSelRing(); }
 avatar.emoteLayer = $('#emotes');
 const avatarSaved = {};
@@ -1441,7 +1450,6 @@ async function enterAvatar() {
   // interact mode works in the character's own front view: face the camera side while in it
   if (active) { active.root.rotation.y = 0; active.root.updateMatrixWorld(true); }
   updateSelRing();
-  avatar.manual = S.morphValues;
   try {
     status('Getting ready…');
     document.body.classList.add('avatar');
