@@ -1159,7 +1159,7 @@ async function viewInAR() {
     if (mode === 'quicklook' || mode === 'share') {
       const data = await captureToUSDZ(cap, { fps: AR_FPS, maxTex: 2048 });
       status(null);
-      showArCard(new Blob([data], { type: 'model/vnd.usdz+zip' }), `${fileBase}.usdz`, mode);
+      showArCard(new Blob([data], { type: 'model/vnd.usdz+zip' }), `${fileBase}.usdz`, mode, cap.frames.length > 1);
     } else {
       const data = await captureToGLB(cap, { fps: AR_FPS, maxTex: 2048 });
       if (mode === 'native') { status('Opening AR…'); await platform.openNativeAR(data, sceneName() || 'Character'); }
@@ -1173,17 +1173,34 @@ async function viewInAR() {
   } finally { arBusy = false; }
 }
 // iPhone: AR Quick Look only opens from a fresh tap, so the export ends with a "ready" card.
-function showArCard(blob, name, mode) {
+// The still version (three's plain exporter, no skeleton): a fallback if the animated one doesn't show.
+async function stillForQuickLook(name, mode) {
+  if (arBusy) return;
+  arBusy = true;
+  closeArCard();
+  status('Preparing AR…');
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  try {
+    const { exportUSDZ } = await import('./arstill.js');
+    const { data } = await exportUSDZ(viewer.world, { maxTex: 2048 });
+    status(null);
+    showArCard(new Blob([data], { type: 'model/vnd.usdz+zip' }), name, mode, false);
+  } catch (e) {
+    console.error(e); status(null); toast('AR failed: ' + (e.message ?? e), 4000);
+  } finally { arBusy = false; }
+}
+function showArCard(blob, name, mode, animated = false) {
   const url = URL.createObjectURL(blob);
   const mb = (blob.size / 1048576).toFixed(1);
   const el = h('div', { class: 'ar-card glass', id: 'arCard' },
     h('div', { class: 'ar-head' }, h('b', {}, 'Ready for AR'), h('button', { class: 'icon ghost', title: 'Close', onclick: closeArCard }, icon('close'))),
     h('p', { class: 'sub' }, mode === 'quicklook'
-      ? `Point the camera at the floor, then tap to place. Pinch to resize, drag to move. The animation plays in a loop. (${mb} MB)`
+      ? `Point the camera at the floor, then tap to place. Pinch to resize, drag to move.${animated ? ' The animation plays in a loop.' : ''} (${mb} MB)`
       : `Open it from the share sheet: the preview has an AR tab, or "Save to Files" to open it later. (${mb} MB)`),
     h('div', { class: 'ar-actions' },
       mode === 'quicklook' ? h('button', { class: 'primary', onclick: () => openQuickLook(url) }, icon('cube'), 'View in your room') : null,
-      h('button', { class: mode === 'quicklook' ? 'btn glass' : 'primary', onclick: () => platform.shareFile(name, blob, 'model/vnd.usdz+zip') }, icon('download'), mode === 'quicklook' ? 'Save .usdz' : 'Open / save .usdz')));
+      h('button', { class: mode === 'quicklook' ? 'btn glass' : 'primary', onclick: () => platform.shareFile(name, blob, 'model/vnd.usdz+zip') }, icon('download'), mode === 'quicklook' ? 'Save .usdz' : 'Open / save .usdz'),
+      animated ? h('button', { class: 'btn glass', onclick: () => stillForQuickLook(name, mode) }, icon('pose'), 'Still pose instead') : null));
   document.body.append(el);
   arCard = { el, url };
 }
