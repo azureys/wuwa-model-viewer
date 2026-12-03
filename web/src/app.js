@@ -11,6 +11,7 @@ import { fetchRoster, fetchExtraRoster, isExtraId, extraBase, fetchCharacter, ad
 import { icon, hydrateIcons } from './icons.js';
 import { BACKGROUNDS, DEFAULT_BACKGROUND, backgroundThumb } from './backgrounds.js';
 import { Avatar } from './avatar.js';
+import { FaceExpression, PRESETS } from './expressions.js';
 import { $, h, toast, status, slider, toggle, chips, popMenu, popover, dropdown } from './ui.js';
 
 hydrateIcons();
@@ -33,7 +34,7 @@ const S = {
   weapon: null, usesWeapon: false,      // the weapon picked in the top bar; whether the current animation holds one
   animPath: null, clip: null, ribbonPath: null, time: 0, duration: 0, playing: true, loop: true, speed: 1,
   inPlace: false, animFace: true, autoRibbon: true, mode: 'menu', animFilter: '',
-  morphValues: new Map(), morphFilter: '', curves: [],
+  face: new FaceExpression(), faceMorphs: [], curves: [],
   tab: null, cutMode: false, bindPose: false,
 };
 const pose = new PoseTool(viewer, (why) => { if (why === 'select' && S.tab === 'pose') renderTab(); });
@@ -92,6 +93,7 @@ async function openModel(id, name) {
     await rig.addModel(pkg, S.cat.main.path, { onStatus: status, label: 'Character', prepared: pieces[0] });
     for (const [i, p] of S.cat.parts.entries()) await rig.addModel(pkg, p.path, { onStatus: status, label: p.name, prepared: pieces[i + 1] });
     S.mixer = new THREE.AnimationMixer(rig.space);
+    S.faceMorphs = rig.morphMeta.filter((m) => /(Face|Eye)$/i.test(m.group)).map((m) => m.name);
     pose.setRig(rig); springs.setRig(rig);
     // props sharing the body skeleton are skinned to it; others get their own rig
     for (const p of S.cat.props) S.extras.push({ kind: 'prop', entry: p, pieces: [{ path: p.path, name: p.name, bone: 'Root' }], visible: false, loaded: false });
@@ -122,7 +124,7 @@ function disposeModel() {
   for (const x of S.extras) for (const p of x.pieces) { p.mixer?.stopAllAction(); p.rig?.dispose(); }
   S.rig?.dispose();
   S.rig = null; S.mixer = null; S.extras = []; S.weapon = null; S.animPath = null; S.clip = null; S.curves = [];
-  S.morphValues.clear(); pose.setRig(null); pose.setActive(false); springs.setRig(null);
+  S.face.set(null); S.faceMorphs = []; pose.setRig(null); pose.setActive(false); springs.setRig(null);
   clearTextureCache();
   $('#player').hidden = true;
   $('#weaponPill').hidden = true;
@@ -311,17 +313,17 @@ function setTime(t) {
   for (const x of S.extras) if (x.visible) for (const p of x.pieces) p.mixer?.setTime(t);
 }
 
-function applyMorphs() {
+function applyMorphs(dt) {
   if (!S.rig) return;
+  // a preset expression owns every face/eye morph; body correctives (Mor_ curves) still follow the animation
+  const preset = S.face.update(dt, S.faceMorphs);
   const fromCurves = new Map();
   if (S.animFace && !S.bindPose && S.curves.length) {
     const t = S.duration ? S.time % (S.duration + 1e-6) : 0;
     for (const c of S.curves) fromCurves.set(c.morph, sampleCurve(c, t));
   }
   for (const m of S.rig.morphMeta) {
-    const manual = S.morphValues.get(m.name) ?? 0;
-    const v = manual !== 0 ? manual : (fromCurves.get(m.name) ?? 0);
-    S.rig.setMorph(m.name, v);
+    S.rig.setMorph(m.name, preset?.get(m.name) ?? fromCurves.get(m.name) ?? 0);
   }
 }
 
@@ -339,7 +341,7 @@ viewer.onBeforeRender.push((dt) => {
       updatePlayer();
     }
   }
-  applyMorphs();
+  applyMorphs(dt);
   S.rig.group.updateMatrixWorld(true);
   springs.update(dt);
   pose.updateMarkers();
@@ -737,35 +739,28 @@ function flashIsland(s, i) {
   const iv = setInterval(() => { setIslandHidden(s, i, n % 2 === 0 ? !was : was); if (++n >= 6) { clearInterval(iv); setIslandHidden(s, i, was); } }, 220);
 }
 
-// ---- Face / morph targets
+// ---- Face: preset expressions
 function renderFaceTab(body) {
-  body.append(h('h3', {}, 'Expressions (morphs)'));
-  body.append(toggle('Animation drives the face', S.animFace, (v) => { S.animFace = v; }));
-  const search = h('input', { type: 'search', placeholder: 'Search morphs…', value: S.morphFilter, oninput: (e) => { S.morphFilter = e.target.value; fill(); } });
-  body.append(h('div', { class: 'row' }, search, h('button', { class: 'btn', onclick: () => { S.morphValues.clear(); fill(); } }, 'Reset')));
-  body.append(h('p', { class: 'hint' }, 'Any value above 0 overrides the animation. Prefixes: E_ eyes, M_ mouth, B_ brows, Pupil pupils.'));
-  const list = h('div'); body.append(list);
-  const groupName = (m) => {
-    const g = m.group.replace(/^MI_/, '').replace(/^.*Md\d+/, '') || 'Other';
-    return { Face: 'Face', Eye: 'Eyes', Up: 'Upper clothes', Down: 'Lower clothes', Hair: 'Hair', Bangs: 'Bangs' }[g] ?? g;
+  if (!S.faceMorphs.length) { body.append(h('p', { class: 'hint' }, 'This model has no facial expressions.')); return; }
+  const pick = (id) => {
+    S.face.set(id);
+    if (id == null) S.animFace = true;
+    renderTab();
   };
-  function fill() {
-    list.replaceChildren();
-    if (!S.rig.morphMeta.length) { list.append(h('p', { class: 'hint' }, 'This model has no morphs.')); return; }
-    const f = S.morphFilter.trim().toLowerCase();
-    const groups = new Map();
-    for (const m of S.rig.morphMeta) {
-      if (f && !m.name.toLowerCase().includes(f)) continue;
-      const g = groupName(m); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m);
-    }
-    const order = ['Face', 'Eyes'];
-    for (const [g, ms] of [...groups].sort((a, b) => (order.indexOf(a[0]) + 1 || 9) - (order.indexOf(b[0]) + 1 || 9))) {
-      list.append(h('details', { open: order.includes(g) || !!f }, h('summary', {}, `${g} (${ms.length})`),
-        h('div', { class: 'inner' }, ms.map((m) => slider(m.name, { min: 0, max: 1, step: 0.01, value: S.morphValues.get(m.name) ?? 0, onInput: (v) => S.morphValues.set(m.name, v) })))));
-    }
-  }
-  fill();
+  body.append(h('div', { class: 'row' }, h('h3', { style: { flex: '1', margin: '0' } }, 'Expression'),
+    h('button', { class: 'chip small', onclick: () => gestureHint(viewer.toggleFaceFrame() === 'face' ? 'Face' : 'Full body') }, 'Zoom to face')));
+  const tile = (id, ic, label) => h('button', { class: 'chip expr', 'aria-pressed': String(S.face.id === id), onclick: () => pick(id) },
+    h('span', { class: 'emo' }, ic), h('span', {}, label));
+  body.append(h('div', { class: 'expr-grid' },
+    tile(null, '🎬', 'Animated'),
+    PRESETS.map((p) => tile(p.id, p.icon, p.label))));
+  if (S.face.active) {
+    body.append(slider('Intensity', { min: 0.2, max: 1.3, step: 0.05, value: S.face.intensity, fmt: (v) => Math.round(v * 100) + '%', onInput: (v) => { S.face.intensity = v; savePrefsFace(); } }));
+    body.append(toggle('Blink', S.face.autoBlink, (v) => { S.face.autoBlink = v; savePrefsFace(); }));
+  } else body.append(h('p', { class: 'hint' }, 'The face follows the playing animation. Pick an expression to hold it.'));
 }
+function savePrefsFace() { platform.store.set('face', { intensity: S.face.intensity, blink: S.face.autoBlink }); }
+{ const f = platform.store.get('face', null); if (f) { S.face.intensity = f.intensity ?? 1; S.face.autoBlink = f.blink ?? true; } }
 
 // ---- Lights
 function renderLightsTab(body) {
@@ -1161,7 +1156,6 @@ platform.onFileSaved((msg) => toast(msg));
 
 // ---------------------------------------------------------------- avatar mode
 const avatar = new Avatar({ viewer });
-avatar.manual = S.morphValues;
 avatar.emoteLayer = $('#emotes');
 const avatarSaved = {};
 async function enterAvatar() {
