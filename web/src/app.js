@@ -27,16 +27,33 @@ new ResizeObserver(() => updateInset()).observe($('#sheet'));
 // ---------------------------------------------------------------- state
 const viewer = new Viewer($('#view'));
 if (new URLSearchParams(location.search).has('dev')) window.__viewer = viewer; // for tools/ browser tests
-const S = {
-  modelId: null, modelName: '', pkg: null, cat: null,
-  rig: null, mixer: null, extras: [],   // weapons / props: { kind, entry, pieces: [{ path, name, bone, rig, mixer }], visible, loaded }
-  weapon: null, usesWeapon: false,      // the weapon picked in the top bar; whether the current animation holds one
-  animPath: null, clip: null, ribbonPath: null, time: 0, duration: 0, playing: true, loop: true, speed: 1,
-  inPlace: false, animFace: true, autoRibbon: true, mode: 'menu', animFilter: '',
-  morphValues: new Map(), morphFilter: '', curves: [],
-  tab: null, cutMode: false, bindPose: false,
-};
+// ---- the cast: every character in the scene is an "actor" with its own model, animation and edits.
+// One of them is the active one: the panels, the player bar, the weapon picker and the pose tool all
+// work on it. S reads and writes the active actor's fields, so panel code can keep saying S.rig, S.animPath…
+let actorSeq = 0;
+function newActor() {
+  const root = new THREE.Group(); // placed in the world: position and turn of this character in the scene
+  return {
+    id: ++actorSeq, root, springs: new SpringBones(), loading: false, gen: 0, place: { x: 0, z: 0, turn: 0 }, box: null, flashT: 0,
+    modelId: null, modelName: '', pkg: null, cat: null,
+    rig: null, mixer: null, extras: [],   // weapons / props: { kind, entry, pieces: [{ path, name, bone, rig, mixer }], visible, loaded }
+    weapon: null, usesWeapon: false,      // the weapon picked in the top bar; whether the current animation holds one
+    animPath: null, clip: null, ribbonPath: null, time: 0, duration: 0, playing: true, loop: true, speed: 1,
+    inPlace: false, animFace: true, autoRibbon: true, bindPose: false,
+    morphValues: new Map(), curves: [],
+  };
+}
+const ACTOR_KEYS = Object.keys(newActor()).filter((k) => !['id', 'root', 'springs', 'loading', 'gen', 'place', 'box', 'flashT'].includes(k));
+const actors = [];
+const NO_ACTOR = newActor(); // stands in while the scene is empty
+let active = null;
+const cur = () => active ?? NO_ACTOR;
+const MAX_ACTORS = platform.isMobile ? 4 : 6;
+const S = { mode: 'menu', animFilter: '', morphFilter: '', tab: null, cutMode: false };
+for (const k of ACTOR_KEYS) Object.defineProperty(S, k, { get: () => cur()[k], set: (v) => { cur()[k] = v; }, enumerable: true });
+
 const pose = new PoseTool(viewer, (why) => { if (why === 'select' && S.tab === 'pose') renderTab(); });
+// physics settings are shared by everyone; each actor runs its own simulation with them
 const springs = new SpringBones();
 const SPRING_DEFAULTS = { enabled: springs.enabled, stiffness: springs.stiffness, gravity: springs.gravity, damping: springs.damping };
 viewer.headPosition = () => S.rig?.findBone('Bip001Head')?.getWorldPosition(new THREE.Vector3()) ?? null;
@@ -66,103 +83,330 @@ viewer.setRenderScale(look.renderScale);
 const saveLights = () => platform.store.set('lights', viewer.lights);
 
 // ---------------------------------------------------------------- loading a model
-async function openModel(id, name) {
+// Opens a character from the library. add: as one more character in the scene; otherwise it takes the
+// place (and the spot) of the active character, or starts the scene when it is empty.
+// into: reload this character in its place (e.g. after its files changed).
+async function openModel(id, name, { add = false, place = null, makeActive = true, into = null } = {}) {
   closeLibrary();
-  disposeModel();
-  S.modelId = id; S.modelName = name;
-  platform.store.set('lastModel', id);
-  $('#title').textContent = name;
-  setAvatar($('#titleAvatar'), id, name);
+  if (add && actors.length >= MAX_ACTORS) { toast(`Up to ${MAX_ACTORS} characters at once on this device`, 4000); return null; }
+  let a;
+  if (into) {
+    a = into;
+    disposeActor(a);
+    makeActive = a === active;
+  } else if (add || !active) {
+    a = newActor();
+    setPlace(a, place ?? freeSpot());
+    actors.push(a);
+    viewer.world.add(a.root);
+  } else {
+    a = active;
+    disposeActor(a);
+  }
+  const gen = ++a.gen;
+  a.modelId = id; a.modelName = name; a.loading = true;
+  if (makeActive || !active) setActive(a, { quiet: true });
+  renderCast();
+  saveScene();
+  const stale = () => a.gen !== gen; // removed or replaced while it was loading
   try {
-    status('Reading package…');
+    status(`Loading ${name}…`);
     const pkg = await platform.openPackage(id);
-    S.pkg = pkg; S.cat = pkg.catalog();
-    if (!S.cat.main) throw new Error('The package contains no character (.uemodel)');
+    if (stale()) return null;
+    a.pkg = pkg; a.cat = pkg.catalog();
+    if (!a.cat.main) throw new Error('The package contains no character (.uemodel)');
     const rig = new Rig(name);
-    S.rig = rig;
-    viewer.world.add(rig.group);
-    await rig.addModel(pkg, S.cat.main.path, { onStatus: status, label: 'Character' });
-    for (const p of S.cat.parts) await rig.addModel(pkg, p.path, { onStatus: status, label: p.name });
-    S.mixer = new THREE.AnimationMixer(rig.space);
-    pose.setRig(rig); springs.setRig(rig);
+    a.rig = rig;
+    a.root.add(rig.group);
+    await rig.addModel(pkg, a.cat.main.path, { onStatus: status, label: 'Character' });
+    for (const p of a.cat.parts) { if (stale()) return null; await rig.addModel(pkg, p.path, { onStatus: status, label: p.name }); }
+    if (stale()) return null;
+    a.mixer = new THREE.AnimationMixer(rig.space);
+    a.springs.setRig(rig);
+    if (a === active) pose.setRig(rig);
     // props sharing the body skeleton are skinned to it; others get their own rig
-    for (const p of S.cat.props) S.extras.push({ kind: 'prop', entry: p, pieces: [{ path: p.path, name: p.name, bone: 'Root' }], visible: false, loaded: false });
-    for (const w of S.cat.weapons) S.extras.push({ kind: 'weapon', entry: w, pieces: w.pieces.map((p, i) => ({ ...p, bone: weaponBone(w, i) })), visible: false, loaded: false });
-    setupWeaponPicker();
-    rig.group.updateMatrixWorld(true);
-    const box = new THREE.Box3();
-    for (const s of rig.models[0].meshes) { s.geometry.computeBoundingBox(); }
-    box.setFromObject(rig.group, true);
-    viewer.frameObject(box);
-    viewer.setFloorHeight(box.min.y + 0.002);
-    restoreModelPrefs();
+    for (const p of a.cat.props) a.extras.push({ kind: 'prop', entry: p, pieces: [{ path: p.path, name: p.name, bone: 'Root' }], visible: false, loaded: false });
+    for (const w of a.cat.weapons) a.extras.push({ kind: 'weapon', entry: w, pieces: w.pieces.map((p, i) => ({ ...p, bone: weaponBone(w, i) })), visible: false, loaded: false });
+    setupWeapon(a);
+    restoreModelPrefs(a);
     // default animation: an idle from the menu set
-    const first = defaultAnim();
-    if (first) await playAnim(first);
+    const first = defaultAnim(a);
+    if (first) await playAnim(first, a);
+    if (stale()) return null;
+    // the character's size as it stands in its idle (the bind pose is often shorter), in its own space
+    // (before the scene placement), for framing the scene
+    setTime(a.time, a);
+    const turn = a.root.rotation.y, pos = a.root.position.clone();
+    a.root.position.set(0, 0, 0); a.root.rotation.y = 0;
+    a.root.updateMatrixWorld(true);
+    // the precise box reads the skinned vertices, which use the bone matrices of the last render
+    rig.skeleton?.update();
+    for (const x of a.extras) for (const p of x.pieces) p.rig?.skeleton?.update();
+    a.box = new THREE.Box3().setFromObject(rig.group, true);
+    a.root.position.copy(pos); a.root.rotation.y = turn;
+    a.root.updateMatrixWorld(true);
+    frameScene({ animate: actors.length > 1 });
+    if (stale()) return null;
+    a.loading = false;
     status(null);
     toast(`${name} loaded`);
-    renderTab();
+    if (a === active) { renderTab(); if (actors.length > 1) flashActor(a); }
+    renderCast();
+    return a;
   } catch (e) {
     console.error(e);
     status(null);
+    if (stale()) return null;
+    a.loading = false;
     toast('Error: ' + e.message, 6000);
+    renderCast();
+    return null;
   }
 }
 
-function disposeModel() {
-  if (avatar.active) { avatar.exit(); document.body.classList.remove('avatar'); $('#avatar').hidden = true; viewer.controls.enabled = true; }
-  S.mixer?.stopAllAction();
-  for (const x of S.extras) for (const p of x.pieces) { p.mixer?.stopAllAction(); p.rig?.dispose(); }
-  S.rig?.dispose();
-  S.rig = null; S.mixer = null; S.extras = []; S.weapon = null; S.animPath = null; S.clip = null; S.curves = [];
-  S.morphValues.clear(); pose.setRig(null); pose.setActive(false); springs.setRig(null);
-  clearTextureCache();
-  $('#player').hidden = true;
-  $('#weaponPill').hidden = true;
+// Frees everything one character loaded (the actor itself stays, empty, until it is removed or refilled).
+function disposeActor(a) {
+  a.gen++;
+  if (a === active && avatar.active) { avatar.exit(); document.body.classList.remove('avatar'); $('#avatar').hidden = true; viewer.controls.enabled = true; showAllActors(); }
+  a.mixer?.stopAllAction();
+  for (const x of a.extras) for (const p of x.pieces) { p.mixer?.stopAllAction(); p.rig?.dispose(); }
+  a.rig?.dispose();
+  const base = a.pkg?.base;
+  a.rig = null; a.mixer = null; a.extras = []; a.weapon = null; a.animPath = null; a.clip = null; a.curves = []; a.box = null;
+  a.pkg = null; a.cat = null; a.loading = false;
+  a.morphValues.clear(); a.springs.setRig(null);
+  if (a === active) { pose.setRig(null); pose.setActive(false); $('#player').hidden = true; $('#weaponPill').hidden = true; }
+  if (base && !actors.some((o) => o !== a && o.pkg?.base === base)) clearTextureCache(base);
+}
+// Takes a character out of the scene.
+function removeActor(a) {
+  disposeActor(a);
+  a.root.removeFromParent();
+  actors.splice(actors.indexOf(a), 1);
+  if (a === active) setActive(actors[actors.length - 1] ?? null, { quiet: true });
+  frameScene({ moveCamera: false });
+  renderCast();
+  saveScene();
+  if (S.tab) renderTab();
 }
 
-function defaultAnim() {
-  const all = S.cat.charAnims;
+function defaultAnim(a = cur()) {
+  const all = a.cat.charAnims;
   // never a cloth-only clip (RibbonAnim): it leaves the body in its T-pose with only hair and cloth moving
   const body = all.filter((p) => !/RibbonAnim/i.test(p));
   const pick = (re) => body.find((p) => re.test(p));
   return pick(/\/CommonAnim\/Stand1\.ueanim$/i) ?? pick(/UiAnim\/Team_Stand1\.ueanim$/i) ?? pick(/\/Stand\d+\.ueanim$/i) ?? pick(/Stand/i) ?? body.find((p) => !/PoseDriver|PoseAsset/i.test(p)) ?? null;
 }
 
+// ---------------------------------------------------------------- placing characters in the scene
+// place: { x, z } in metres on the floor, turn in degrees (0 = facing the front camera)
+function setPlace(a, p) {
+  a.place = { x: +p.x || 0, z: +p.z || 0, turn: +p.turn || 0 };
+  a.root.position.set(a.place.x, 0, a.place.z);
+  a.root.rotation.y = THREE.MathUtils.degToRad(a.place.turn);
+  a.root.updateMatrixWorld(true);
+}
+// New characters stand next to the others: right, left, further right…
+function freeSpot() {
+  const taken = actors.map((o) => o.place);
+  for (let i = 0; ; i++) {
+    const x = (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 0.8;
+    if (!taken.some((p) => Math.abs(p.x - x) < 0.45 && Math.abs(p.z) < 0.45)) return { x, z: 0, turn: 0 };
+  }
+}
+// Put everyone in one row facing the camera, centred.
+function arrangeRow() {
+  const n = actors.length, gap = 0.8;
+  const order = [...actors].sort((p, q) => p.place.x - q.place.x);
+  order.forEach((a, i) => setPlace(a, { x: (i - (n - 1) / 2) * gap, z: 0, turn: 0 }));
+  frameScene({ animate: true });
+  saveScene();
+}
+// The box around every character, in the world.
+function sceneBox() {
+  const box = new THREE.Box3();
+  for (const a of actors) if (a.box && a.root.visible) box.union(a.box.clone().applyMatrix4(a.root.matrixWorld));
+  return box;
+}
+// Point the camera (and the orbit pivot, the shadows and the floor) at the whole group.
+function frameScene({ animate = false, moveCamera = true } = {}) {
+  const box = sceneBox();
+  if (box.isEmpty()) return;
+  viewer.setFocusBox(box, { fitWidth: actors.filter((a) => a.box && a.root.visible).length > 1 });
+  if (moveCamera) viewer.viewPreset('front', animate);
+  viewer.setFloorHeight(box.min.y + 0.002);
+}
+
+// ---------------------------------------------------------------- who is being edited
+let restoring = false;
+function saveScene() {
+  if (restoring) return;
+  platform.store.set('scene', { cast: actors.map((a) => ({ id: a.modelId, name: a.modelName, place: a.place })), active: Math.max(0, actors.indexOf(active)) });
+  if (active?.modelId) platform.store.set('lastModel', active.modelId);
+}
+// Makes `a` the character the panels, player bar, weapon picker and pose tool work on.
+function setActive(a, { quiet = false } = {}) {
+  if (a === active) { if (!quiet && a) flashActor(a); return; }
+  if (avatar.active) return; // interact mode is with one character; leave it first
+  if (pose.active) pose.setActive(false);
+  if (S.cutMode) setCutMode(false);
+  active = a;
+  pose.setRig(a?.rig ?? null);
+  avatar.manual = S.morphValues;
+  $('#title').textContent = a ? a.modelName : '3D Viewer';
+  setAvatar($('#titleAvatar'), a?.modelId ?? null, a?.modelName ?? '');
+  $('#btnLoop').setAttribute('aria-pressed', String(S.loop));
+  $('#speed').value = String(S.speed);
+  $('#player').hidden = !S.clip;
+  if (a?.rig) fillWeaponPicker(); else $('#weaponPill').hidden = true;
+  updatePlayer();
+  renderCast();
+  if (!quiet && a) { flashActor(a); gestureHint(a.modelName); }
+  if (S.tab) renderTab();
+  saveScene();
+}
+// a short glow over the whole character, so you see who you just picked
+function flashActor(a) { if (a?.rig) a.flashT = 0.9; }
+
+// The cast bubbles (right side, under the top bar): one per character plus "add". The ringed one is
+// the one being edited; tap another to switch, tap the ringed one for its menu.
+function renderCast() {
+  const bar = $('#cast');
+  const many = actors.length > 1;
+  bar.replaceChildren(
+    ...(many ? actors.map((a) => {
+      const b = h('button', { class: 'bubble' + (a === active ? ' on' : '') + (a.loading ? ' loading' : ''), title: a.modelName, onclick: () => {
+        if (a !== active) setActive(a);
+        else castMenu(b, a);
+      } });
+      setAvatar(b, a.modelId, a.modelName);
+      return b;
+    }) : []),
+    actors.length ? h('button', { class: 'bubble add', title: 'Add a character to the scene', onclick: () => {
+      if (actors.length >= MAX_ACTORS) { toast(`Up to ${MAX_ACTORS} characters at once on this device`, 4000); return; }
+      openLibrary('add');
+    } }, icon('plus')) : null,
+  );
+  bar.hidden = !actors.length;
+  document.body.classList.toggle('multi', many);
+}
+function castMenu(anchor, a) {
+  popMenu(anchor, [
+    ['user', 'Position…', () => { S.tab = 'cast'; renderTab(); }],
+    ['grid', 'Swap for another…', () => openLibrary()],
+    ['trash', 'Remove from scene', () => removeActor(a), 'danger'],
+  ]);
+}
+
+// A soft ring on the floor under the character being edited (only with more than one; never in photos).
+const selRing = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.36, 48), new THREE.MeshBasicMaterial({ color: 0x8fe3d8, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }));
+selRing.rotation.x = -Math.PI / 2;
+selRing.renderOrder = 1;
+viewer.overlays.add(selRing);
+const _ringPos = new THREE.Vector3();
+function updateSelRing() {
+  const a = active;
+  const show = actors.length > 1 && !!a?.rig && a.root.visible && !photo.on && !avatar.active && !document.body.classList.contains('ui-hidden');
+  selRing.visible = show;
+  if (!show) return;
+  (a.rig.findBone('Bip001') ?? a.rig.group).getWorldPosition(_ringPos);
+  selRing.position.set(_ringPos.x, viewer.floor.position.y + 0.004, _ringPos.z);
+}
+
+// Tap a character in the 3D view to edit it. Returns true when the tap picked someone else.
+function pickActorAt(ray) {
+  if (actors.length < 2) return false;
+  const meshes = [];
+  for (const a of actors) {
+    if (!a.rig || !a.root.visible) continue;
+    for (const { model, section } of a.rig.allSections()) if (model.visible && section.visible) meshes.push(section.mesh);
+  }
+  const hit = ray.intersectObjects(meshes, false)[0];
+  const who = hit && actors.find((a) => a.rig === hit.object.userData.section?.rig);
+  if (!who || who === active) return false;
+  setActive(who);
+  return true;
+}
+
+// Panels that change one character say which one, with a quick way to switch.
+function editingHeader() {
+  if (actors.length < 2) return null;
+  return h('div', { class: 'editing' }, h('span', { class: 'sub' }, 'Editing'),
+    h('div', { class: 'who' }, actors.map((a) => {
+      const av = h('span', { class: 'av' });
+      setAvatar(av, a.modelId, a.modelName);
+      return h('button', { class: 'chip small' + (a === active ? ' on' : ''), 'aria-pressed': String(a === active), onclick: () => setActive(a) }, av, a.modelName);
+    })));
+}
+
+// ---- "Characters" panel: everyone in the scene, and where the active one stands
+function renderCastTab(body) {
+  body.append(h('h3', {}, 'Characters in the scene'));
+  for (const a of actors) {
+    const av = h('span', { class: 'av' });
+    setAvatar(av, a.modelId, a.modelName);
+    body.append(h('div', { class: 'lrow' + (a === active ? ' sel' : ''), onclick: () => setActive(a) },
+      av, h('span', { class: 'name' }, a.modelName, a === active ? h('span', { class: 'sub' }, ' · editing') : null, a.loading ? h('span', { class: 'sub' }, ' · loading…') : null),
+      h('button', { class: 'ic', title: 'Remove from scene', onclick: (e) => { e.stopPropagation(); removeActor(a); } }, icon('trash'))));
+  }
+  body.append(h('div', { class: 'grid2', style: { margin: '8px 0' } },
+    h('button', { class: 'btn', disabled: actors.length >= MAX_ACTORS, onclick: () => openLibrary('add') }, icon('plus'), 'Add character'),
+    h('button', { class: 'btn', disabled: actors.length < 2, onclick: () => { arrangeRow(); renderTab(); } }, icon('recenter'), 'Line up')));
+  if (!active) return;
+  body.append(h('h3', {}, `Where ${S.modelName} stands`));
+  const p = active.place;
+  const move = (k) => (v) => { setPlace(active, { ...active.place, [k]: v }); frameScene({ moveCamera: false }); saveScene(); };
+  body.append(slider('Left · right', { min: -4, max: 4, step: 0.01, value: p.x, onInput: move('x'), fmt: (v) => `${(+v).toFixed(2)} m` }));
+  body.append(slider('Back · front', { min: -4, max: 4, step: 0.01, value: p.z, onInput: move('z'), fmt: (v) => `${(+v).toFixed(2)} m` }));
+  body.append(slider('Turn', { min: -180, max: 180, step: 1, value: p.turn, onInput: move('turn'), fmt: (v) => `${Math.round(v)}°` }));
+  body.append(h('div', { class: 'chips' },
+    h('button', { class: 'chip small', onclick: () => { setPlace(active, { ...active.place, turn: 0 }); saveScene(); renderTab(); } }, 'Face front'),
+    ...actors.filter((o) => o !== active).map((o) => h('button', { class: 'chip small', onclick: () => {
+      const d = new THREE.Vector3(o.place.x - active.place.x, 0, o.place.z - active.place.z);
+      setPlace(active, { ...active.place, turn: Math.round(THREE.MathUtils.radToDeg(Math.atan2(d.x, d.z))) }); saveScene(); renderTab();
+    } }, `Face ${o.modelName}`)),
+    h('button', { class: 'chip small', onclick: () => { frameScene({ animate: true }); } }, 'Frame everyone')));
+  body.append(h('p', { class: 'hint' }, 'Tap a character in the scene, or its bubble on the right, to edit it. Animation, pose, clothes and face changes go to that character only; lights, scene and look are shared.'));
+}
+
 // ---------------------------------------------------------------- animation
-async function playAnim(path) {
-  if (!S.rig) return;
+async function playAnim(path, a = cur()) {
+  if (!a.rig) return;
+  const gen = a.gen;
   try {
     status('Loading animation…');
-    S.bindPose = false;
-    const anim = await loadAnim(S.pkg, path);
-    S.mixer.stopAllAction();
-    S.mixer.uncacheRoot(S.rig.space);
-    const clip = buildClip(S.rig, anim, { inPlace: S.inPlace });
-    S.curves = clip.userData.curves;
-    S.clip = clip; S.animPath = path; S.duration = clip.duration;
-    S.ribbonPath = null;
-    if (S.autoRibbon && !/RibbonAnim/i.test(path)) {
-      const rib = ribbonFor(path, S.cat.charAnims);
+    a.bindPose = false;
+    const anim = await loadAnim(a.pkg, path);
+    if (a.gen !== gen) return;
+    a.mixer.stopAllAction();
+    a.mixer.uncacheRoot(a.rig.space);
+    const clip = buildClip(a.rig, anim, { inPlace: a.inPlace });
+    a.curves = clip.userData.curves;
+    a.clip = clip; a.animPath = path; a.duration = clip.duration;
+    a.ribbonPath = null;
+    if (a.autoRibbon && !/RibbonAnim/i.test(path)) {
+      const rib = ribbonFor(path, a.cat.charAnims);
       if (rib) {
-        const ranim = await loadAnim(S.pkg, rib);
-        const rclip = buildClip(S.rig, ranim, { name: 'ribbon', filter: ribbonTrackFilter });
+        const ranim = await loadAnim(a.pkg, rib);
+        if (a.gen !== gen) return;
+        const rclip = buildClip(a.rig, ranim, { name: 'ribbon', filter: ribbonTrackFilter });
         removeTracksFor(clip, rclip);
-        S.mixer.clipAction(rclip).play();
-        S.curves = S.curves.concat(rclip.userData.curves);
-        S.ribbonPath = rib;
+        a.mixer.clipAction(rclip).play();
+        a.curves = a.curves.concat(rclip.userData.curves);
+        a.ribbonPath = rib;
       }
     }
-    S.mixer.clipAction(clip).play();
-    S.usesWeapon = holdsWeapon(path);
-    S.time = 0;
-    springs.reset();
-    await syncExtras();
-    S.playing = true;
+    a.mixer.clipAction(clip).play();
+    a.usesWeapon = holdsWeapon(path);
+    a.time = 0;
+    a.springs.reset();
+    await syncExtras(a);
+    a.playing = true;
+    status(null);
+    if (a !== active) return;
     pose.setActive(false);
     $('#player').hidden = false;
     updatePlayer();
-    status(null);
     if (S.tab === 'anim') renderTab();
   } catch (e) { status(null); toast('Could not load the animation: ' + e.message, 5000); }
 }
@@ -175,14 +419,14 @@ function holdsWeapon(path) {
 
 // Props appear with their own animation (same name as the body's); the chosen weapon appears in
 // every animation that uses a weapon, and follows its own animation when it has one.
-async function syncExtras() {
-  const base = S.animPath?.split('/').pop().toLowerCase();
-  for (const x of S.extras) {
-    const match = base ? x.entry.anims.find((a) => a.split('/').pop().toLowerCase() === base) : null;
-    const want = x.kind === 'weapon' ? x === S.weapon && (S.usesWeapon || !!match) : !!match;
-    if (want && !x.loaded) await loadExtra(x);
+async function syncExtras(a = cur()) {
+  const base = a.animPath?.split('/').pop().toLowerCase();
+  for (const x of a.extras) {
+    const match = base ? x.entry.anims.find((p) => p.split('/').pop().toLowerCase() === base) : null;
+    const want = x.kind === 'weapon' ? x === a.weapon && (a.usesWeapon || !!match) : !!match;
+    if (want && !x.loaded) await loadExtra(x, a);
     x.visible = want;
-    const anim = match && want ? await loadAnim(S.pkg, match) : null;
+    const anim = match && want ? await loadAnim(a.pkg, match) : null;
     for (const p of x.pieces) {
       if (!p.rig) continue;
       p.rig.group.visible = want;
@@ -200,22 +444,23 @@ function weaponBone(w, i) {
   return /^Device$/i.test(w.type) ? 'WeaponProp07' : 'WeaponProp02';
 }
 
-async function loadExtra(x) {
+async function loadExtra(x, a = cur()) {
   status(`Loading ${x.entry.name}…`);
   for (const p of x.pieces) {
     const rig = new Rig(p.name);
     // attached rigs live in the parent bone's space: no unit conversion
     rig.space.rotation.set(0, 0, 0); rig.space.scale.setScalar(1);
-    await rig.addModel(S.pkg, p.path, { label: p.name });
+    await rig.addModel(a.pkg, p.path, { label: p.name });
     p.rig = rig;
     p.mixer = new THREE.AnimationMixer(rig.space);
-    const parent = S.rig.findBone(p.bone) ?? S.rig.findBone('WeaponProp01') ?? S.rig.bones[0];
+    const parent = a.rig.findBone(p.bone) ?? a.rig.findBone('WeaponProp01') ?? a.rig.bones[0];
     parent.add(rig.group);
     rig.finalizeSkeleton();
   }
   x.loaded = true;
   status(null);
 }
+
 
 // ---- Weapon picker (top bar, next to the character name)
 // Lists the weapons in the package plus, when the character is known, every weapon of its type from
@@ -250,12 +495,13 @@ function fillWeaponPicker() {
   if (!S.weapon) $('#weaponSelect').value = '';
   showWeaponName();
 }
-function setupWeaponPicker() {
-  const local = S.extras.filter((x) => x.kind === 'weapon');
-  const saved = platform.store.get(prefsKey(), null)?.weapon;
-  S.weapon = saved === null ? null : local.find((w) => w.entry.name === saved) ?? local[0] ?? null;
-  fillWeaponPicker();
-  refreshWeaponList(S.modelId);
+// The weapon a character starts with: the one picked last time, else the first in its package.
+function setupWeapon(a) {
+  const local = a.extras.filter((x) => x.kind === 'weapon');
+  const saved = platform.store.get(prefsKey(a), null)?.weapon;
+  a.weapon = saved === null ? null : local.find((w) => w.entry.name === saved) ?? local[0] ?? null;
+  if (a === active) fillWeaponPicker();
+  refreshWeaponList(a.modelId);
 }
 // The character's weapon type list from encore.moe, refreshed in the background when online.
 async function refreshWeaponList(modelId) {
@@ -269,75 +515,86 @@ async function refreshWeaponList(modelId) {
   } catch { /* offline: keep the cached list */ }
 }
 async function addWeaponExtra(w) {
-  const modelId = S.modelId;
-  const prev = S.weapon;
+  const a = cur(), gen = a.gen, modelId = a.modelId;
+  const prev = a.weapon;
   try {
     status(`Downloading ${w.name}…`);
     await downloadWeapon(modelId, w, (pct) => status(`Downloading ${w.name}… ${pct}%`));
-    if (S.modelId !== modelId) return null;
+    if (a.gen !== gen) return null;
     const pkg = await platform.openPackage(modelId);
-    S.pkg = pkg; S.cat = pkg.catalog();
-    const entry = S.cat.weapons.find((x) => x.name === weaponFolder(w.model));
+    a.pkg = pkg; a.cat = pkg.catalog();
+    const entry = a.cat.weapons.find((x) => x.name === weaponFolder(w.model));
     if (!entry) throw new Error('the weapon files are missing');
     const x = { kind: 'weapon', entry, pieces: entry.pieces.map((p, i) => ({ ...p, bone: weaponBone(entry, i) })), visible: false, loaded: false };
-    S.extras.push(x);
+    a.extras.push(x);
     toast(`${w.name} downloaded`);
     return x;
   } catch (e) {
     toast('Could not download the weapon: ' + e.message, 5000);
-    S.weapon = prev;
+    a.weapon = prev;
     return null;
   } finally { status(null); }
 }
 $('#weaponSelect').onchange = async (e) => {
-  const c = weaponChoices[+e.target.value];
-  S.weapon = c?.extra ?? (c?.remote ? await addWeaponExtra(c.remote) : null) ?? (c?.remote ? S.weapon : null);
-  fillWeaponPicker();
-  saveModelPrefs();
-  await syncExtras();
-  setTime(S.time);
+  const c = weaponChoices[+e.target.value], a = cur();
+  a.weapon = c?.extra ?? (c?.remote ? await addWeaponExtra(c.remote) : null) ?? (c?.remote ? a.weapon : null);
+  if (a === active) fillWeaponPicker();
+  saveModelPrefs(a);
+  await syncExtras(a);
+  setTime(a.time, a);
 };
 
-function setTime(t) {
-  S.time = t;
-  S.mixer?.setTime(t);
-  for (const x of S.extras) if (x.visible) for (const p of x.pieces) p.mixer?.setTime(t);
+function setTime(t, a = cur()) {
+  a.time = t;
+  a.mixer?.setTime(t);
+  for (const x of a.extras) if (x.visible) for (const p of x.pieces) p.mixer?.setTime(t);
 }
 
-function applyMorphs() {
-  if (!S.rig) return;
+function applyMorphs(a = cur()) {
+  if (!a.rig) return;
   const fromCurves = new Map();
-  if (S.animFace && !S.bindPose && S.curves.length) {
-    const t = S.duration ? S.time % (S.duration + 1e-6) : 0;
-    for (const c of S.curves) fromCurves.set(c.morph, sampleCurve(c, t));
+  if (a.animFace && !a.bindPose && a.curves.length) {
+    const t = a.duration ? a.time % (a.duration + 1e-6) : 0;
+    for (const c of a.curves) fromCurves.set(c.morph, sampleCurve(c, t));
   }
-  for (const m of S.rig.morphMeta) {
-    const manual = S.morphValues.get(m.name) ?? 0;
+  for (const m of a.rig.morphMeta) {
+    const manual = a.morphValues.get(m.name) ?? 0;
     const v = manual !== 0 ? manual : (fromCurves.get(m.name) ?? 0);
-    S.rig.setMorph(m.name, v);
+    a.rig.setMorph(m.name, v);
   }
 }
 
+// every character runs its own animation, expressions and physics, all with the shared physics settings
+function stepSprings(a, dt) {
+  const s = a.springs;
+  s.enabled = springs.enabled; s.stiffness = springs.stiffness; s.gravity = springs.gravity; s.damping = springs.damping;
+  s.update(dt);
+}
 viewer.onBeforeRender.push((dt) => {
-  if (!S.rig) return;
-  if (avatar.active) { avatar.update(dt); springs.update(dt); return; }
-  if (!pose.active && !S.bindPose && S.clip) {
-    if (S.playing) {
-      let t = S.time + dt * S.speed;
-      if (t > S.duration) {
-        if (S.loop) { t = t % Math.max(S.duration, 1e-3); springs.reset(); }
-        else { t = S.duration; S.playing = false; }
+  for (const a of actors) {
+    if (!a.rig || a.loading || !a.root.visible) continue;
+    if (a.flashT > 0) { a.flashT = Math.max(0, a.flashT - dt); a.rig.flash.value = Math.sin((a.flashT / 0.9) * Math.PI) * 0.9; }
+    if (avatar.active && a === active) { avatar.update(dt); stepSprings(a, dt); continue; }
+    const frozen = a === active && pose.active;
+    if (!frozen && !a.bindPose && a.clip && a.playing) {
+      let t = a.time + dt * a.speed;
+      if (t > a.duration) {
+        if (a.loop) { t = t % Math.max(a.duration, 1e-3); a.springs.reset(); }
+        else { t = a.duration; a.playing = false; }
       }
-      setTime(t);
-      updatePlayer();
+      setTime(t, a);
+      if (a === active) updatePlayer();
     }
+    applyMorphs(a);
+    a.root.updateMatrixWorld(true);
+    stepSprings(a, dt);
   }
-  applyMorphs();
-  S.rig.group.updateMatrixWorld(true);
-  springs.update(dt);
   pose.updateMarkers();
+  updateSelRing();
 });
 
+// file names of screenshots: everyone in the picture
+function sceneName() { return actors.map((a) => a.modelName).join(' + '); }
 function setIcon(btn, name) { btn.replaceChildren(icon(name)); }
 function updatePlayer() {
   const fps = S.clip?.userData.fps ?? 30;
@@ -413,6 +670,8 @@ viewer.canvas.addEventListener('pointerup', (e) => {
   raycaster.setFromCamera(ndc, viewer.camera);
   if (pose.active && pose.pick(raycaster)) return;
   if (S.cutMode) { cutAt(raycaster); return; }
+  // a tap on another character makes it the one being edited (a second tap then frames its face)
+  if (!dbl && !photo.on && pickActorAt(raycaster)) return;
   if (dbl) {
     clearTimeout(tapTimer);
     if (S.rig) gestureHint(viewer.toggleFaceFrame() === 'face' ? 'Face' : 'Full body');
@@ -438,7 +697,7 @@ function cutAt(ray) {
     const island = isl.vertIsland[v];
     if (it.section.hidden.has(island)) continue; // already hidden: look behind it
     setIslandHidden(it.section, island, true);
-    cutHistory.push({ section: it.section, island });
+    cutHistory.push({ section: it.section, island, actor: cur() });
     saveModelPrefs();
     toast(`Piece hidden (${it.section.label}). Tap “Undo” to bring it back.`);
     if (S.tab === 'parts') renderTab();
@@ -447,23 +706,23 @@ function cutAt(ray) {
 }
 
 // ---------------------------------------------------------------- per-model preferences
-function prefsKey() { return 'model.' + S.modelId; }
-function saveModelPrefs() {
-  if (!S.rig) return;
+function prefsKey(a = cur()) { return 'model.' + a.modelId; }
+function saveModelPrefs(a = cur()) {
+  if (!a.rig) return;
   const sections = {};
-  for (const { model, section } of S.rig.allSections()) {
+  for (const { model, section } of a.rig.allSections()) {
     sections[model.file + '|' + section.name] = { v: section.visible, h: [...section.hidden] };
   }
-  platform.store.set(prefsKey(), { sections, models: S.rig.models.map((m) => m.visible), weapon: S.weapon ? S.weapon.entry.name : null });
+  platform.store.set(prefsKey(a), { sections, models: a.rig.models.map((m) => m.visible), weapon: a.weapon ? a.weapon.entry.name : null });
 }
-function restoreModelPrefs() {
-  const p = platform.store.get(prefsKey(), null); if (!p) return;
-  for (const { model, section } of S.rig.allSections()) {
+function restoreModelPrefs(a = cur()) {
+  const p = platform.store.get(prefsKey(a), null); if (!p) return;
+  for (const { model, section } of a.rig.allSections()) {
     const s = p.sections?.[model.file + '|' + section.name]; if (!s) continue;
-    S.rig.setSectionVisible(model, section, s.v);
+    a.rig.setSectionVisible(model, section, s.v);
     for (const i of s.h ?? []) setIslandHidden(section, i, true);
   }
-  p.models?.forEach((v, i) => S.rig.models[i] && S.rig.setModelVisible(S.rig.models[i], v));
+  p.models?.forEach((v, i) => a.rig.models[i] && a.rig.setModelVisible(a.rig.models[i], v));
 }
 
 // ---------------------------------------------------------------- bottom sheet size & live preview
@@ -517,8 +776,9 @@ document.addEventListener('pointerdown', (e) => {
 // ---------------------------------------------------------------- tabs
 const tabs = {
   anim: renderAnimTab, pose: renderPoseTab, parts: renderPartsTab,
-  face: renderFaceTab, lights: renderLightsTab, scene: renderSceneTab, look: renderLookTab,
+  face: renderFaceTab, lights: renderLightsTab, scene: renderSceneTab, look: renderLookTab, cast: renderCastTab,
 };
+const PER_CHARACTER_TABS = ['anim', 'pose', 'parts', 'face'];
 document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => {
   const t = b.dataset.tab;
   S.tab = S.tab === t ? null : t;
@@ -534,8 +794,9 @@ function renderTab() {
   sheet.hidden = false;
   const scroll = body.scrollTop;
   body.replaceChildren();
-  if (!S.rig && !['lights', 'scene', 'look'].includes(S.tab)) {
-    body.append(h('p', { class: 'hint' }, 'Open a model from the library (☰) to start.'));
+  if (PER_CHARACTER_TABS.includes(S.tab)) body.append(editingHeader() ?? '');
+  if ((!S.rig || cur().loading) && PER_CHARACTER_TABS.includes(S.tab)) {
+    body.append(h('p', { class: 'hint' }, S.modelName ? `${S.modelName} is loading…` : 'Open a model from the library (☰) to start.'));
     return;
   }
   tabs[S.tab](body);
@@ -589,8 +850,8 @@ function resetPose() {
   S.rig.resetToBind();
   S.mixer?.setTime(S.time);
   for (const x of S.extras) if (x.visible) for (const p of x.pieces) p.mixer?.setTime(S.time);
-  springs.reset();
-  S.rig.group.updateMatrixWorld(true);
+  cur().springs.reset();
+  cur().root.updateMatrixWorld(true);
   updatePlayer();
   toast('Pose reset');
 }
@@ -654,11 +915,11 @@ function renderPoseTab(body) {
     h('button', { class: 'btn', onclick: () => { savedPoses(); } }, 'Saved'),
   ));
   body.append(h('h3', {}, 'Physics'));
-  body.append(toggle('Hair, skirt and ribbons follow the motion', springs.enabled, (v) => { springs.enabled = v; springs.reset(); }));
+  body.append(toggle('Hair, skirt and ribbons follow the motion', springs.enabled, (v) => { springs.enabled = v; for (const a of actors) a.springs.reset(); }));
   body.append(slider('Stiffness', { min: 0.02, max: 0.6, value: springs.stiffness, onInput: (v) => (springs.stiffness = v) }));
   body.append(slider('Gravity', { min: 0, max: 1.5, value: springs.gravity, onInput: (v) => (springs.gravity = v) }));
   body.append(slider('Damping', { min: 0.02, max: 0.6, value: springs.damping, onInput: (v) => (springs.damping = v) }));
-  body.append(resetBtn('Reset physics', () => { Object.assign(springs, SPRING_DEFAULTS); springs.reset(); renderTab(); }));
+  body.append(resetBtn('Reset physics', () => { Object.assign(springs, SPRING_DEFAULTS); for (const a of actors) a.springs.reset(); renderTab(); }));
 }
 function savedPoses() {
   const key = 'poses.' + S.modelId;
@@ -688,7 +949,7 @@ function sw(checked, onChange) {
 function renderPartsTab(body) {
   body.append(h('div', { class: 'grid3' },
     h('button', { class: 'btn' + (S.cutMode ? ' on' : ''), onclick: () => { setCutMode(!S.cutMode); renderTab(); } }, S.cutMode ? '✂ On' : '✂ Scissors'),
-    h('button', { class: 'btn', onclick: () => { const c = cutHistory.pop(); if (c) { setIslandHidden(c.section, c.island, false); saveModelPrefs(); renderTab(); } } }, '↶ Undo'),
+    h('button', { class: 'btn', onclick: () => { const c = cutHistory.pop(); if (c) { setIslandHidden(c.section, c.island, false); saveModelPrefs(c.actor); renderTab(); } } }, '↶ Undo'),
     h('button', { class: 'btn', onclick: () => {
       for (const { model, section } of S.rig.allSections()) { for (const i of [...section.hidden]) setIslandHidden(section, i, false); S.rig.setSectionVisible(model, section, true); }
       S.rig.models.forEach((m) => S.rig.setModelVisible(m, true)); cutHistory.length = 0; saveModelPrefs(); renderTab();
@@ -828,7 +1089,7 @@ function shot(opts) {
   const helperVis = pose.gizmoHelper.visible; pose.gizmoHelper.visible = false;
   const url = viewer.screenshot(opts);
   pose.gizmoHelper.visible = helperVis; pose.markers.visible = pose.active;
-  platform.saveFile(`${(S.modelName || 'screenshot').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.png`, url, 'image/png');
+  platform.saveFile(`${(sceneName() || 'screenshot').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.png`, url, 'image/png');
 }
 $('#btnResetView').onclick = () => { if (!avatar.active && !pose.gizmo.dragging) viewer.controls.enabled = true; viewer.viewPreset('front', true); };
 $('#btnHideUi').onclick = () => {
@@ -902,9 +1163,15 @@ function portrait(m, cls = '') {
   const info = libInfo[m.id];
   return info?.icon ? h('img', { src: info.icon, alt: '', class: cls, loading: 'lazy' }) : h('div', { class: 'initial ' + cls }, (m.name || '?').trim().charAt(0).toUpperCase());
 }
-let libModels = [];
-async function openLibrary() {
+let libModels = [], libMode = 'open';
+// mode 'add': the picked character joins the scene; 'open': it takes the place of the active character
+async function openLibrary(mode = 'open') {
+  libMode = mode === 'add' && actors.length ? 'add' : 'open';
   $('#library').hidden = false;
+  $('#library h1').textContent = libMode === 'add' ? 'Add to scene' : 'Library';
+  $('#libHint').textContent = libMode === 'add' ? `Pick who joins ${actors.map((a) => a.modelName).join(' and ')}.`
+    : actors.length > 1 ? `Tap a character to put it in place of ${S.modelName}, or ＋ to add it to the scene.`
+    : 'Your characters are stored on this device and work offline.';
   libModels = await platform.listModels();
   renderLibrary();
   updateStorageSummary();
@@ -926,15 +1193,17 @@ function renderLibrary() {
   }
   for (const m of libModels) {
     const info = libInfo[m.id];
-    const card = h('div', { class: 'mcard' + (m.id === S.modelId ? ' current' : ''), style: { '--el': EL_COLORS[info?.element] ?? '#5d6890' }, onclick: () => openModel(m.id, m.name) },
+    const inScene = actors.some((a) => a.modelId === m.id);
+    const card = h('div', { class: 'mcard' + (inScene ? ' current' : ''), style: { '--el': EL_COLORS[info?.element] ?? '#5d6890' }, onclick: () => openModel(m.id, m.name, { add: libMode === 'add' }) },
       h('div', { class: 'bgglow' }),
+      libMode === 'open' && actors.length ? h('button', { class: 'icon glass add', title: 'Add to scene', onclick: (e) => { e.stopPropagation(); openModel(m.id, m.name, { add: true }); } }, icon('plus')) : null,
       portrait(m),
       h('div', { class: 'info glass' }, h('b', {}, m.name), h('span', { class: 'sub' }, `${info?.element ? info.element + ' · ' : ''}${mb(m.size)}`)));
     if (platform.canManage) {
       const more = h('button', { class: 'icon glass menu', title: 'More', onclick: (e) => {
         e.stopPropagation();
         popMenu(more, [
-          ['edit', 'Rename', async () => { const n = prompt('New name', m.name); if (n) { await platform.renameModel(m.id, n); if (m.id === S.modelId) { S.modelName = n; $('#title').textContent = n; } openLibrary(); } }],
+          ['edit', 'Rename', async () => { const n = prompt('New name', m.name); if (n) { await platform.renameModel(m.id, n); for (const a of actors) if (a.modelId === m.id) a.modelName = n; if (active) $('#title').textContent = S.modelName; renderCast(); openLibrary(libMode); } }],
           ['storage', 'Storage', () => openStorage()],
           ['trash', 'Delete', () => deleteModelAsk(m), 'danger'],
         ]);
@@ -949,8 +1218,8 @@ async function deleteModelAsk(m) {
   await platform.deleteModel(m.id);
   platform.store.set('model.' + m.id, null);
   delete libInfo[m.id]; saveLibInfo();
-  if (m.id === S.modelId) { disposeModel(); S.modelId = null; S.modelName = ''; $('#title').textContent = '3D Viewer'; setAvatar($('#titleAvatar'), null, ''); }
-  await openLibrary();
+  for (const a of actors.filter((x) => x.modelId === m.id)) removeActor(a);
+  await openLibrary(libMode);
   return true;
 }
 async function updateStorageSummary() {
@@ -959,7 +1228,7 @@ async function updateStorageSummary() {
   $('#storageSummary').textContent = `${libModels.length} character${libModels.length === 1 ? '' : 's'} · ${mb(total)} used${info.free != null ? ` · ${mb(info.free)} free` : ''}`;
 }
 function closeLibrary() { $('#library').hidden = true; }
-$('#btnLibrary').onclick = openLibrary;
+$('#btnLibrary').onclick = () => openLibrary();
 $('#btnCloseLibrary').onclick = closeLibrary;
 $('#btnImport').onclick = () => platform.importZip();
 $('#btnStore').onclick = () => openStore();
@@ -1005,7 +1274,7 @@ async function openStorage() {
             e.currentTarget.disabled = true; e.currentTarget.textContent = 'Deleting…';
             await platform.deleteFiles(m.id, by.fight.paths);
             toast(`Freed ${mb(by.fight.n)}`);
-            if (m.id === S.modelId) await openModel(m.id, m.name).then(() => { $('#store').hidden = false; });
+            for (const a of actors.filter((x) => x.modelId === m.id)) await openModel(m.id, m.name, { into: a }).then(() => { $('#store').hidden = false; });
             openStorage();
           } }, icon('trash'), `Combat animations (${mb(by.fight.n)})`) : h('span', { class: 'hint' }, 'No combat animations stored'),
           h('button', { class: 'btn danger', onclick: async () => { if (await deleteModelAsk(m)) openStorage(); } }, icon('trash'), 'Delete')));
@@ -1155,6 +1424,7 @@ platform.onFileSaved((msg) => toast(msg));
 // ---------------------------------------------------------------- avatar mode
 const avatar = new Avatar({ viewer });
 avatar.manual = S.morphValues;
+function showAllActors() { for (const a of actors) { a.root.visible = true; setPlace(a, a.place); } updateSelRing(); }
 avatar.emoteLayer = $('#emotes');
 const avatarSaved = {};
 async function enterAvatar() {
@@ -1166,13 +1436,19 @@ async function enterAvatar() {
   S.tab = null; renderTab();
   Object.assign(avatarSaved, { pos: viewer.camera.position.clone(), target: viewer.controls.target.clone(), playing: S.playing });
   for (const x of S.extras) for (const p of x.pieces) if (p.rig) p.rig.group.visible = false;
+  // just the two of you: the other characters step out while interacting
+  for (const a of actors) a.root.visible = a === active;
+  // interact mode works in the character's own front view: face the camera side while in it
+  if (active) { active.root.rotation.y = 0; active.root.updateMatrixWorld(true); }
+  updateSelRing();
+  avatar.manual = S.morphValues;
   try {
     status('Getting ready…');
     document.body.classList.add('avatar');
     updateInset();
     viewer.controls.enabled = false;
     await avatar.enter({ rig: S.rig, mixer: S.mixer, pkg: S.pkg, cat: S.cat });
-    springs.reset();
+    cur().springs.reset();
     $('#avatar').hidden = false;
     const hint = $('#avatarHint');
     hint.classList.remove('gone');
@@ -1189,6 +1465,7 @@ async function leaveAvatar() {
   $('#avatar').hidden = true;
   $('#emotes').replaceChildren();
   viewer.controls.enabled = true;
+  showAllActors();
   if (avatarSaved.pos) viewer.tween = { t: 0, p0: viewer.camera.position.clone(), t0: viewer.controls.target.clone(), p1: avatarSaved.pos, t1: avatarSaved.target };
   updateInset();
   if (S.rig && S.animPath) { await playAnim(S.animPath); S.playing = avatarSaved.playing ?? true; updatePlayer(); }
@@ -1254,7 +1531,7 @@ async function takePhoto() {
   const url = viewer.screenshot({ scale: 2, aspect: ratioValue(), transparent: viewer.transparentBackground });
   const f = $('#flash'); f.hidden = false; f.style.animation = 'none'; void f.offsetWidth; f.style.animation = ''; setTimeout(() => (f.hidden = true), 380);
   if (photo.timer) document.body.classList.remove('photo-bare');
-  platform.saveFile(`${(S.modelName || 'photo').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.png`, url, 'image/png');
+  platform.saveFile(`${(sceneName() || 'photo').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.png`, url, 'image/png');
   photo.busy = false;
 }
 $('#btnShutter').onclick = takePhoto;
@@ -1271,13 +1548,27 @@ if (platform.isIOS && !platform.isStandalone) {
 }
 (async () => {
   const list = await platform.listModels();
+  // the scene of last time (every character where it stood), else the last character opened
+  const scene = (platform.store.get('scene', null)?.cast ?? []).filter((c) => list.some((x) => x.id === c.id)).slice(0, MAX_ACTORS);
+  if (scene.length > 1) {
+    restoring = true;
+    const want = platform.store.get('scene', null)?.active ?? 0;
+    const loaded = [];
+    for (const [i, c] of scene.entries()) loaded.push(await openModel(c.id, c.name, { add: true, place: c.place, makeActive: i === 0 }));
+    restoring = false;
+    const pick = loaded[want] ?? loaded.find(Boolean);
+    if (pick) setActive(pick, { quiet: true });
+    frameScene();
+    saveScene();
+    return;
+  }
   const last = platform.store.get('lastModel', null);
   const m = list.find((x) => x.id === last) ?? (list.length === 1 ? list[0] : null);
   if (m) openModel(m.id, m.name); else openLibrary();
 })();
 document.addEventListener('visibilitychange', () => { if (S.modelId) platform.store.set('lastModel', S.modelId); });
 initMusic();
-window.__dbg = { S, viewer, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
+window.__dbg = { S, actors, setActive, openModel, removeActor, arrangeRow, viewer, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
 // Android back button: close the open layer first
 window.__wuwaBack = () => {
   if (popover.close) { popover.close(); return true; }

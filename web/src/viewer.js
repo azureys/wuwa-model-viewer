@@ -99,6 +99,9 @@ export class Viewer {
     this.markers = new THREE.Group();
     this.markers.visible = false;
     this.scene.add(this.markers);
+    this.overlays = new THREE.Group(); // on-screen helpers that never go into a screenshot
+    this.scene.add(this.overlays);
+    this.shadowExtent = 2.2;
     this.focus = new THREE.Vector3(0, 0.9, 0);
     this.focusRadius = 1;
     this.bg = DEFAULT_BACKGROUND;
@@ -173,21 +176,33 @@ export class Viewer {
       t.sub(d); cam.sub(d);
     }
   }
-  frameObject(box) {
-    if (!box || box.isEmpty()) return;
+  frameObject(box, animate = false) {
+    if (!this.setFocusBox(box)) return;
+    this.viewPreset('front', animate);
+  }
+  // What the camera orbits and the lights aim at (one character, or the whole group), without moving the camera.
+  // fitWidth: the front view also fits the box's width (a group of characters standing side by side)
+  setFocusBox(box, { fitWidth = false } = {}) {
+    if (!box || box.isEmpty()) return false;
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
     this.focus.copy(center);
     this.focusRadius = Math.max(size.y, size.x, size.z) / 2;
+    this.focusHalfW = fitWidth ? Math.max(size.x, size.z) / 2 : 0;
     this.controls.maxDistance = Math.max(4, this.focusRadius / Math.sin(THREE.MathUtils.degToRad(this.camera.fov / 2)) * 3);
     this.lightTarget.position.copy(center);
-    this.viewPreset('front');
+    // shadows cover everyone, however far apart they stand
+    const ext = Math.max(2.2, Math.ceil((Math.max(size.x, size.z) / 2 + 1) * 2) / 2); // half-metre steps: rarely rebuilt
+    if (Math.abs(ext - this.shadowExtent) > 0.05) { this.shadowExtent = ext; this.rebuildLights(); }
     this.updateLights();
+    return true;
   }
   // name: 'front' (whole body) or 'face' (head and shoulders). animate: glide there instead of jumping.
   viewPreset(name, animate = false) {
     const c = this.focus, r = this.focusRadius;
-    const dist = (r / Math.sin(THREE.MathUtils.degToRad(this.camera.fov / 2))) * 1.08;
+    // tall enough for the height; on a narrow (portrait) screen also wide enough for a whole group
+    const tanH = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect;
+    const dist = Math.max((r / Math.sin(THREE.MathUtils.degToRad(this.camera.fov / 2))) * 1.08, (this.focusHalfW ?? 0) * 1.12 / tanH + (this.focusHalfW ?? 0) * 0.3);
     const target = new THREE.Vector3(), pos = new THREE.Vector3();
     if (name === 'face') {
       const head = this.headPosition?.() ?? new THREE.Vector3(c.x, c.y + r * 0.82, c.z);
@@ -249,7 +264,7 @@ export class Viewer {
         light.shadow.mapSize.set(2048, 2048);
         light.shadow.bias = -0.0004;
         light.shadow.normalBias = 0.02;
-        if (light.isDirectionalLight) { const c = light.shadow.camera; c.left = c.bottom = -2.2; c.right = c.top = 2.2; c.near = 0.1; c.far = 20; }
+        if (light.isDirectionalLight) { const c = light.shadow.camera, e = this.shadowExtent; c.left = c.bottom = -e; c.right = c.top = e; c.near = 0.1; c.far = 20; }
       }
       this.lightGroup.add(light);
       let marker = null;
@@ -329,8 +344,8 @@ export class Viewer {
   screenshot({ scale = 1, transparent = false, aspect = null } = {}) {
     const r = this.renderer;
     const prevBg = this.scene.background, prevRatio = r.getPixelRatio();
-    const prevFloor = this.floor.visible, prevMarkers = this.markers.visible, prevBackdrop = this.backdrop.visible;
-    this.markers.visible = false;
+    const prevFloor = this.floor.visible, prevMarkers = this.markers.visible, prevBackdrop = this.backdrop.visible, prevOverlays = this.overlays.visible;
+    this.markers.visible = false; this.overlays.visible = false;
     if (transparent) { this.scene.background = null; this.backdrop.visible = false; r.setClearColor(0, 0); this.floor.visible = false; }
     r.setPixelRatio(prevRatio * scale);
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
@@ -346,7 +361,7 @@ export class Viewer {
       c.getContext('2d').drawImage(this.canvas, (W - cw) / 2, (H - ch) / 2, cw, ch, 0, 0, cw, ch);
       url = c.toDataURL('image/png');
     } else url = this.canvas.toDataURL('image/png');
-    this.scene.background = prevBg; this.floor.visible = prevFloor; this.markers.visible = prevMarkers; this.backdrop.visible = prevBackdrop;
+    this.scene.background = prevBg; this.floor.visible = prevFloor; this.markers.visible = prevMarkers; this.backdrop.visible = prevBackdrop; this.overlays.visible = prevOverlays;
     r.setPixelRatio(prevRatio); r.setSize(w, h, false);
     this.applyBackground();
     return url;

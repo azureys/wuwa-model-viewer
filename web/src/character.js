@@ -55,9 +55,13 @@ async function loadTexture(src, path, srgb = true) {
   textureCache.set(key, p);
   return p;
 }
-export function clearTextureCache() {
-  for (const p of textureCache.values()) p.then((t) => t?.dispose());
-  textureCache.clear();
+// base: only the textures of that package (other characters in the scene keep theirs)
+export function clearTextureCache(base = null) {
+  for (const [k, p] of textureCache) {
+    if (base != null && !k.startsWith(base + '|')) continue;
+    p.then((t) => t?.dispose());
+    textureCache.delete(k);
+  }
 }
 
 async function loadMaterialSet(src, matRef, modelDir) {
@@ -231,6 +235,8 @@ function sectionGeometries(lod, skin, packedNormals, smoothed) {
 }
 
 let rigCounter = 0;
+// section ids are unique across every rig in the scene, so the highlight of one never lights up another character
+let sectionSeq = 0;
 
 // A rig: one skeleton with any number of models skinned to it.
 export class Rig {
@@ -250,6 +256,7 @@ export class Rig {
     this.models = [];                     // { name, meshes: [section entries] }
     this.morphIndex = new Map();          // morph name → [{mesh, slot}]
     this.morphMeta = [];                  // [{name, group}]
+    this.flash = { value: 0 };            // brief glow when this character is picked in a scene with several
   }
 
   // Adds the bones of `model`, reusing bones that already exist by name. Returns index map.
@@ -313,8 +320,8 @@ export class Rig {
     const entry = { name: label ?? model.name, file: path, model, meshes: [], visible: true };
     for (const s of sections) {
       const ms = mats[s.matIndex];
-      const sectionId = this.models.reduce((a, m) => a + m.meshes.length, 0) + entry.meshes.length;
-      const material = makeToonMaterial({ name: s.matRef.name, mat: ms.mat, map: ms.map, maskMap: ms.maskMap, sectionId });
+      const sectionId = sectionSeq++;
+      const material = makeToonMaterial({ name: s.matRef.name, mat: ms.mat, map: ms.map, maskMap: ms.maskMap, sectionId, flash: this.flash });
       const mesh = new THREE.SkinnedMesh(s.geometry, material);
       mesh.name = s.matRef.name;
       mesh.frustumCulled = false;

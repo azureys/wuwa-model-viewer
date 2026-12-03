@@ -103,6 +103,7 @@ uniform float uSpecStrength;
 uniform float uSaturation;
 uniform float uExposure;
 uniform float uHighlight;
+uniform float uFlash;
 uniform float uBlush;
 uniform vec3 uBlushL;
 uniform vec3 uBlushR;
@@ -220,6 +221,7 @@ void main() {
   float luma = dot(color, vec3(0.299, 0.587, 0.114));
   color = mix(vec3(luma), color, uSaturation) * uExposure;
   if (uHighlight >= 0.0 && abs(uHighlight - uSectionId) < 0.5) color = mix(color, vec3(1.0, 0.35, 0.6), 0.45);
+  color = mix(color, vec3(0.56, 0.89, 0.85), uFlash * 0.5);
   gl_FragColor = vec4(color, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -294,7 +296,7 @@ function classifyMaterial(name, mat) {
   return 0;
 }
 
-export function makeToonMaterial({ name, mat, map, maskMap, sectionId }) {
+export function makeToonMaterial({ name, mat, map, maskMap, sectionId, flash = { value: 0 } }) {
   const kind = classifyMaterial(name, mat);
   const scal = mat?.scalars ?? {};
   const cols = mat?.colors ?? {};
@@ -324,6 +326,7 @@ export function makeToonMaterial({ name, mat, map, maskMap, sectionId }) {
   uniforms.map.value = map;
   uniforms.maskMap.value = maskMap ?? null;
   Object.assign(uniforms, toonGlobals);
+  uniforms.uFlash = flash;
   const m = new THREE.ShaderMaterial({
     name, uniforms, vertexShader: toonVertex, fragmentShader: toonFragment, lights: true,
     side: THREE.DoubleSide, transparent: alphaMode === 2, depthWrite: alphaMode !== 2,
