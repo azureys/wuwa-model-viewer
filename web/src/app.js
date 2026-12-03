@@ -12,6 +12,7 @@ import { icon, hydrateIcons } from './icons.js';
 import { BACKGROUNDS, DEFAULT_BACKGROUND, backgroundThumb } from './backgrounds.js';
 import { Avatar } from './avatar.js';
 import { FaceExpression, PRESETS } from './expressions.js';
+import { FX_DEFAULTS, FILTERS } from './postfx.js';
 import { $, h, toast, status, slider, toggle, chips, popMenu, popover, dropdown } from './ui.js';
 
 hydrateIcons();
@@ -64,6 +65,11 @@ function applyLook() {
 }
 applyLook();
 viewer.setRenderScale(look.renderScale);
+// photo effects (bloom, depth of field, filters…), all off by default
+const fx = Object.assign({ ...FX_DEFAULTS }, platform.store.get('fx', {}));
+if (!FILTERS[fx.filter]) fx.filter = 'None';
+function applyFx() { viewer.fx.set(fx); platform.store.set('fx', fx); }
+applyFx();
 const saveLights = () => platform.store.set('lights', viewer.lights);
 
 // ---------------------------------------------------------------- loading a model
@@ -857,11 +863,41 @@ function renderLookTab(body) {
   body.append(h('h3', {}, 'Color'));
   body.append(slider('Exposure', { min: 0.3, max: 2, value: look.exposure, onInput: (v) => { look.exposure = v; applyLook(); } }));
   body.append(slider('Saturation', { min: 0, max: 2, value: look.sat, onInput: (v) => { look.sat = v; applyLook(); } }));
+  renderEffects(body);
   body.append(h('h3', {}, 'Performance'));
   body.append(slider('Render scale', { min: 0.5, max: 3, step: 0.25, value: look.renderScale, onInput: (v) => { look.renderScale = v; viewer.setRenderScale(v); applyLook(); }, fmt: (v) => `${(+v).toFixed(2)}×` }));
   body.append(h('div', { class: 'row' }, h('label', {}, 'Texture quality'), h('select', { class: 'full', style: { flex: '1' }, onchange: (e) => { look.texSize = +e.target.value; applyLook(); toast('Applies next time you open the model'); } },
     [[512, 'Low (512)'], [1024, 'Medium (1024)'], [2048, 'High (2048)'], [4096, 'Maximum']].map(([v, l]) => h('option', { value: String(v), selected: v === look.texSize }, l)))));
   body.append(resetBtn('Reset look', () => { const keep = { renderScale: look.renderScale, texSize: look.texSize, solid: look.solid }; Object.assign(look, LOOK_DEFAULTS, keep); applyLook(); renderTab(); }));
+}
+
+// Photo effects: shown in the Look tab. Each effect redraws the panel so its sliders appear / hide.
+function renderEffects(body) {
+  const set = (k, redraw) => (v) => { fx[k] = v; applyFx(); if (redraw) renderTab(); };
+  body.append(h('h3', {}, 'Effects'));
+  body.append(h('p', { class: 'hint' }, 'Applied to the view and to photos. Each one costs some speed on older phones.'));
+  body.append(toggle('Bloom (soft glow)', fx.bloom, set('bloom', true)));
+  if (fx.bloom) {
+    body.append(slider('Glow strength', { min: 0, max: 2, value: fx.bloomStrength, onInput: set('bloomStrength') }));
+    body.append(slider('Glow threshold', { min: 0, max: 1.5, value: fx.bloomThreshold, onInput: set('bloomThreshold') }));
+    body.append(slider('Glow size', { min: 0, max: 1, value: fx.bloomRadius, onInput: set('bloomRadius') }));
+  }
+  body.append(toggle('Depth of field (blur background)', fx.dof, set('dof', true)));
+  if (fx.dof) {
+    body.append(slider('Blur', { min: 0, max: 1, value: fx.dofBlur, onInput: set('dofBlur') }));
+    body.append(slider('Sharp zone', { min: 0, max: 1, value: fx.dofRange, onInput: set('dofRange') }));
+    body.append(h('p', { class: 'hint' }, 'Focus follows the point the camera turns around: the body, or the face after tapping the face button.'));
+  }
+  body.append(h('h3', {}, 'Filter'));
+  body.append(dropdown(Object.entries(FILTERS).map(([name, f]) => ({ value: name, label: name, swatch: h('i', { class: 'swatch', style: { background: f.sw } }) })), fx.filter, set('filter', true)));
+  if (fx.filter !== 'None') body.append(slider('Filter strength', { min: 0, max: 1, value: fx.filterAmount, onInput: set('filterAmount') }));
+  body.append(slider('Contrast', { min: 0.6, max: 1.5, value: fx.contrast, onInput: set('contrast') }));
+  body.append(slider('Warmth', { min: -1, max: 1, value: fx.warmth, onInput: set('warmth') }));
+  body.append(h('h3', {}, 'Lens'));
+  body.append(slider('Vignette', { min: 0, max: 1, value: fx.vignette, onInput: set('vignette') }));
+  body.append(slider('Chromatic aberration', { min: 0, max: 1, value: fx.aberration, onInput: set('aberration') }));
+  body.append(slider('Film grain', { min: 0, max: 1, value: fx.grain, onInput: set('grain') }));
+  body.append(resetBtn('Turn off all effects', () => { Object.assign(fx, FX_DEFAULTS); applyFx(); renderTab(); }));
 }
 
 // ---------------------------------------------------------------- library (portrait cards)
@@ -1205,7 +1241,7 @@ viewer.canvas.addEventListener('pointerleave', (e) => { if (avatar.active && e.p
 addEventListener('resize', () => { if (avatar.active) avatar.frame(true); });
 
 // ---------------------------------------------------------------- photo mode
-const photo = { on: false, ratio: platform.store.get('photoRatio', '9:16'), timer: platform.store.get('photoTimer', 0) };
+const photo = { on: false, strip: 'bg', ratio: platform.store.get('photoRatio', '9:16'), timer: platform.store.get('photoTimer', 0) };
 const RATIOS = [['full', 'Full'], ['9:16', '9:16'], ['4:5', '4:5'], ['1:1', '1:1']];
 const ratioValue = () => (photo.ratio === 'full' ? null : (([a, b]) => a / b)(photo.ratio.split(':').map(Number)));
 function layoutFrame() {
@@ -1220,8 +1256,27 @@ function drawPhotoControls() {
   $('#ratioSeg').replaceChildren(...RATIOS.map(([v, l]) => h('button', { class: photo.ratio === v ? 'on' : '', onclick: () => { photo.ratio = v; platform.store.set('photoRatio', v); layoutFrame(); drawPhotoControls(); } }, l)));
   $('#timerLabel').textContent = photo.timer ? `${photo.timer}s` : '';
   $('#btnTimer').classList.toggle('on', !!photo.timer);
-  $('#bgStrip').replaceChildren(...BACKGROUNDS.map(({ name }) =>
-    h('button', { class: name === viewer.bg ? 'on' : '', onclick: () => { pickBackground(name); drawPhotoControls(); } }, swatch(name), name)));
+  $('#stripSeg').replaceChildren(...[['bg', 'Background'], ['filter', 'Filter'], ['fx', 'Effects']].map(([v, l]) =>
+    h('button', { class: photo.strip === v ? 'on' : '', onclick: () => { photo.strip = v; drawPhotoControls(); } }, l)));
+  const strip = $('#bgStrip');
+  if (photo.strip === 'filter') {
+    strip.replaceChildren(...Object.entries(FILTERS).map(([name, f]) =>
+      h('button', { class: name === fx.filter ? 'on' : '', onclick: () => { fx.filter = name; applyFx(); drawPhotoControls(); } }, h('i', { style: { background: f.sw } }), name)));
+  } else if (photo.strip === 'fx') {
+    // quick switches with sensible strengths; the Look tab has the fine controls
+    const quick = [
+      ['Glow', () => fx.bloom, (on) => { fx.bloom = on; }, 'radial-gradient(circle,#fff 0 18%,#ffe7a8 32%,#7a5a2a 75%)'],
+      ['Blur', () => fx.dof, (on) => { fx.dof = on; }, 'radial-gradient(circle,#e8d7ff 0 22%,#6b6f9a 60%,#2b2f4a)'],
+      ['Vignette', () => fx.vignette > 0, (on) => { fx.vignette = on ? 0.5 : 0; }, 'radial-gradient(circle,#c9d3ff 0 35%,#111 90%)'],
+      ['Grain', () => fx.grain > 0, (on) => { fx.grain = on ? 0.35 : 0; }, 'repeating-conic-gradient(#777 0 10%,#999 0 20%) 0 0/6px 6px'],
+      ['Prism', () => fx.aberration > 0, (on) => { fx.aberration = on ? 0.4 : 0; }, 'linear-gradient(90deg,#ff4d6d,#59ff8f 50%,#4d7bff)'],
+    ];
+    strip.replaceChildren(...quick.map(([name, get, put, sw]) =>
+      h('button', { class: get() ? 'on' : '', onclick: () => { put(!get()); applyFx(); drawPhotoControls(); } }, h('i', { style: { background: sw } }), name)));
+  } else {
+    strip.replaceChildren(...BACKGROUNDS.map(({ name }) =>
+      h('button', { class: name === viewer.bg ? 'on' : '', onclick: () => { pickBackground(name); drawPhotoControls(); } }, swatch(name), name)));
+  }
 }
 function enterPhoto() {
   if (photo.on) return;
@@ -1278,7 +1333,7 @@ if (platform.isIOS && !platform.isStandalone) {
 })();
 document.addEventListener('visibilitychange', () => { if (S.modelId) platform.store.set('lastModel', S.modelId); });
 initMusic();
-window.__dbg = { S, viewer, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
+window.__dbg = { S, viewer, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
 // Android back button: close the open layer first
 window.__wuwaBack = () => {
   if (popover.close) { popover.close(); return true; }
