@@ -89,6 +89,13 @@ export function captureFrame(cap) {
     m.toArray(out, i * 16);
   });
   cap.frames.push(out);
+  // where each mesh's own space sits in the model at the first frame: vertices are stored there, in metres,
+  // so AR viewers that size and place the model from its raw vertices (Quick Look) see a person, not a
+  // 170 m tall block of centimetres
+  // and every joint's constant scale (the rig's centimetre → metre 0.01) moves into its inverse bind, so joint
+  // transforms are plain rotations + translations (USD pads bounds by distances measured in joint space)
+  if (cap.frames.length === 1) cap.jointScale = joints.map((_, i) => Math.cbrt(Math.abs(_m.fromArray(out, i * 16).determinant())) || 1);
+  if (cap.frames.length === 1) for (const it of items) { it.M = new THREE.Matrix4().multiplyMatrices(rootInv, it.mesh.matrixWorld); it.Minv = it.M.clone().invert(); }
   for (const it of items) it.morphs.push(Float32Array.from(it.mesh.morphTargetInfluences ?? []));
 }
 
@@ -141,6 +148,22 @@ function liveMorphs(it) {
   return live;
 }
 
+// Bring mesh-space data into model space: points (full transform), directions (normalized), offsets (linear part).
+function toModel(arr, M, kind) {
+  const e = M.elements, nm = new THREE.Matrix3().getNormalMatrix(M).elements;
+  for (let i = 0; i < arr.length; i += 3) {
+    const x = arr[i], y = arr[i + 1], z = arr[i + 2];
+    if (kind === 'normal') {
+      let a = nm[0] * x + nm[3] * y + nm[6] * z, b = nm[1] * x + nm[4] * y + nm[7] * z, c = nm[2] * x + nm[5] * y + nm[8] * z;
+      const l = Math.hypot(a, b, c) || 1; arr[i] = a / l; arr[i + 1] = b / l; arr[i + 2] = c / l;
+    } else {
+      const t = kind === 'point' ? 1 : 0;
+      arr[i] = e[0] * x + e[4] * y + e[8] * z + e[12] * t; arr[i + 1] = e[1] * x + e[5] * y + e[9] * z + e[13] * t; arr[i + 2] = e[2] * x + e[6] * y + e[10] * z + e[14] * t;
+    }
+  }
+  return arr;
+}
+
 // Inverted hull: the surface pushed out along the outline normal, triangles flipped (only its back shows).
 function hullPositions(it) {
   const g = it.mesh.geometry, pos = g.attributes.position, oln = g.attributes.olNormal ?? g.attributes.normal, vcol = g.attributes.vcol;
@@ -176,6 +199,7 @@ function jointTracks(cap) {
   const T = new Float32Array(F * J * 3), R = new Float32Array(F * J * 4), S = new Float32Array(F * J * 3);
   for (let f = 0; f < F; f++) for (let j = 0; j < J; j++) {
     _m.fromArray(cap.frames[f], j * 16).decompose(_p, _q, _s);
+    _s.divideScalar(cap.jointScale[j]);
     if (f > 0) { const o = ((f - 1) * J + j) * 4; if (_q.x * R[o] + _q.y * R[o + 1] + _q.z * R[o + 2] + _q.w * R[o + 3] < 0) { _q.x = -_q.x; _q.y = -_q.y; _q.z = -_q.z; _q.w = -_q.w; } }
     _p.toArray(T, (f * J + j) * 3); _q.toArray(R, (f * J + j) * 4); _s.toArray(S, (f * J + j) * 3);
   }
@@ -233,9 +257,10 @@ export async function captureToGLB(cap, { fps = 30, maxTex = 2048 } = {}) {
     const g = it.mesh.geometry, V = it.verts.length;
     const take = (attr, n) => { const o = new Float32Array(V * n); it.verts.forEach((v, i) => { for (let k = 0; k < n; k++) o[i * n + k] = attr.getComponent(v, k); }); return new THREE.BufferAttribute(o, n); };
     const position = take(g.attributes.position, 3), normal = take(g.attributes.normal, 3), uv = take(g.attributes.uv, 2);
+    toModel(position.array, it.M, 'point'); toModel(normal.array, it.M, 'normal');
     const live = liveMorphs(it);
-    const morphs = live.map((k) => take(g.morphAttributes.position[k], 3));
-    const hull = it.outline ? new THREE.BufferAttribute(hullPositions(it), 3) : null;
+    const morphs = live.map((k) => { const a = take(g.morphAttributes.position[k], 3); toModel(a.array, it.M, 'offset'); return a; });
+    const hull = it.outline ? new THREE.BufferAttribute(toModel(hullPositions(it), it.M, 'point'), 3) : null;
     for (const piece of splitByJoints(it.tri, it.vj, it.vw)) {
       const list = [...piece.joints], idx = new Map(list.map((j, i) => [j, i]));
       const si = new Uint16Array(V * 4);
@@ -243,7 +268,8 @@ export async function captureToGLB(cap, { fps = 30, maxTex = 2048 } = {}) {
       const skinIndex = new THREE.Uint16BufferAttribute(si, 4), skinWeight = new THREE.BufferAttribute(it.vw, 4);
       const inverses = list.map((j) => {
         const jt = cap.joints[j];
-        return jt.bone ? new THREE.Matrix4().multiplyMatrices(jt.inv, it.mesh.bindMatrix) : new THREE.Matrix4();
+        const c = cap.jointScale[j];
+        return (jt.bone ? new THREE.Matrix4().multiplyMatrices(jt.inv, it.mesh.bindMatrix) : new THREE.Matrix4()).multiply(it.Minv).premultiply(new THREE.Matrix4().makeScale(c, c, c));
       });
       const build = (pos, tri, mat, suffix, order) => {
         const geo = new THREE.BufferGeometry();
@@ -280,6 +306,7 @@ export async function captureToGLB(cap, { fps = 30, maxTex = 2048 } = {}) {
 
 const num = (x) => { const s = (Math.abs(x) < 1e-9 ? 0 : x).toPrecision(6); return s.includes('e') ? (+s).toString() : s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, ''); };
 const mat4 = (e) => `( (${num(e[0])}, ${num(e[1])}, ${num(e[2])}, ${num(e[3])}), (${num(e[4])}, ${num(e[5])}, ${num(e[6])}, ${num(e[7])}), (${num(e[8])}, ${num(e[9])}, ${num(e[10])}, ${num(e[11])}), (${num(e[12])}, ${num(e[13])}, ${num(e[14])}, ${num(e[15])}) )`;
+const extent = (p) => { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < p.length; i++) { const k = i % 3; if (p[i] < lo[k]) lo[k] = p[i]; if (p[i] > hi[k]) hi[k] = p[i]; } return `(${lo.map(num).join(', ')}), (${hi.map(num).join(', ')})`; };
 // shorter text where full precision buys nothing: unit normals / weights to 3 decimals, positions to 5 digits
 const fix3 = (x) => { const s = x.toFixed(3).replace(/\.?0+$/, ''); return s === '-0' ? '0' : s; };
 const num5 = (x) => { const s = (Math.abs(x) < 1e-9 ? 0 : x).toPrecision(5); return s.includes('e') ? (+s).toString() : s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, ''); };
@@ -291,9 +318,15 @@ export async function captureToUSDZ(cap, { fps = 30, maxTex = 2048 } = {}) {
   const files = { 'model.usda': null };
   const SK = '/Root/Character/Skel';
   // bind transform of each joint: the inverse of its inverse-bind (relative to the first mesh that uses it)
-  const bind = cap.joints.map((j) => j.bone ? new THREE.Matrix4().multiplyMatrices(j.inv, j.ref.bindMatrix).invert() : new THREE.Matrix4());
+  // bind transforms are taken in model space through the first mesh using each joint (its M), so a mesh's
+  // geomBindTransform is the identity (USD and RealityKit pad bounds with distances measured through it)
+  const itemOf = new Map(cap.items.map((it) => [it.mesh, it]));
+  const refInv = (mesh) => itemOf.get(mesh)?.Minv ?? new THREE.Matrix4();
+  const bind = cap.joints.map((j, i) => {
+    const c = cap.jointScale[i], m = j.bone ? new THREE.Matrix4().multiplyMatrices(j.inv, j.ref.bindMatrix) : new THREE.Matrix4();
+    return m.multiply(refInv(j.ref)).premultiply(new THREE.Matrix4().makeScale(c, c, c)).invert();
+  });
   const jointNames = cap.joints.map((_, j) => `"j${j}"`).join(', ');
-  const rest = cap.frames[0];
   let usda = `#usda 1.0
 (
     customLayerData = { string creator = "WuWa 3D Viewer" }
@@ -315,7 +348,7 @@ def Xform "Root"
         {
             uniform token[] joints = [${jointNames}]
             uniform matrix4d[] bindTransforms = [${bind.map((m) => mat4(m.elements)).join(', ')}]
-            uniform matrix4d[] restTransforms = [${cap.joints.map((_, j) => mat4(rest.subarray(j * 16, j * 16 + 16))).join(', ')}]
+            uniform matrix4d[] restTransforms = [${cap.joints.map((_, j) => mat4(new THREE.Matrix4().compose(_p.fromArray(tr.T, j * 3), _q.fromArray(tr.R, j * 4), _s.fromArray(tr.S, j * 3)).elements)).join(', ')}]
             rel skel:animationSource = <${SK}/Anim>
 
             def SkelAnimation "Anim"
@@ -361,6 +394,7 @@ def Xform "Root"
     // geomBind: this mesh's bind space relative to the one the joints' bind transforms were taken from
     const ref = cap.joints[it.vj[0]]?.ref;
     const gb = it.mesh.isSkinnedMesh && ref?.isSkinnedMesh ? new THREE.Matrix4().copy(ref.bindMatrix).invert().multiply(it.mesh.bindMatrix) : new THREE.Matrix4();
+    gb.multiply(it.Minv).premultiply(ref ? itemOf.get(ref)?.M ?? new THREE.Matrix4() : new THREE.Matrix4()); // points are stored in model space (see captureFrame)
     usda += `
         def Mesh "m${meshSeq++}" (
             prepend apiSchemas = ["SkelBindingAPI", "MaterialBindingAPI"]
@@ -369,6 +403,7 @@ def Xform "Root"
             uniform bool doubleSided = 0
             int[] faceVertexCounts = [${new Array(tri.length / 3).fill(3).join(', ')}]
             int[] faceVertexIndices = [${tri.join(', ')}]
+            float3[] extent = [${extent(pos)}]
             point3f[] points = [${tuples(pos, 3, num5)}]
             normal3f[] normals = [${tuples(nor, 3, fix3)}] (
                 interpolation = "vertex"
@@ -403,6 +438,7 @@ def Xform "Root"
         pos[i * 3 + k] = x; nor[i * 3 + k] = g.attributes.normal.getComponent(v, k);
       }
     });
+    toModel(pos, it.M, 'point'); toModel(nor, it.M, 'normal');
     // double-sided: a second copy facing the other way
     const pos2 = new Float32Array(V * 6); pos2.set(pos); pos2.set(pos, V * 3);
     const nor2 = new Float32Array(V * 6); nor2.set(nor); for (let i = 0; i < V * 3; i++) nor2[V * 3 + i] = -nor[i];
@@ -411,6 +447,7 @@ def Xform "Root"
     if (it.outline) {
       const hull = hullPositions(it);
       if (inf.length) it.verts.forEach((v, i) => { for (let k = 0; k < 3; k++) for (let m = 0; m < inf.length; m++) if (inf[m]) hull[i * 3 + k] += inf[m] * mp[m].getComponent(v, k); });
+      toModel(hull, it.M, 'point');
       writeMesh(it, hull, nor.map((x) => -x), flipTris(it.tri), it.outline.mat);
     }
   }
