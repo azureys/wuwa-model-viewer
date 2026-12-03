@@ -73,3 +73,46 @@ export function shrinkToFit(img, max) {
   }
   return { width: w, height: h, data };
 }
+
+// { width, height } from the first 24 bytes of a PNG (its IHDR chunk), or null.
+export function pngSize(b) {
+  if (b.length < 24 || b[0] !== 0x89 || b[1] !== 0x50 || b[2] !== 0x4e || b[3] !== 0x47) return null;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  return { width: dv.getUint32(16), height: dv.getUint32(20) };
+}
+
+// ---- decoding in background workers (iPhone path): same result as decodePng + shrinkToFit,
+// but several textures decode at once and the main thread stays free to draw.
+let pool = null;
+let jobId = 0;
+const jobs = new Map();
+function workers() {
+  if (pool !== null) return pool;
+  pool = [];
+  try {
+    const n = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    for (let i = 0; i < n; i++) {
+      const w = new Worker(new URL('./pngworker.js', import.meta.url), { type: 'module' });
+      w.busy = 0;
+      w.onmessage = (e) => { w.busy--; const j = jobs.get(e.data.id); jobs.delete(e.data.id); j?.(e.data); };
+      w.onerror = () => { pool = []; for (const j of jobs.values()) j({ error: 'worker failed' }); jobs.clear(); };
+      pool.push(w);
+    }
+  } catch { pool = []; }
+  return pool;
+}
+
+export async function decodePngInWorker(blob, max) {
+  const buf = await blob.arrayBuffer();
+  const ws = workers();
+  if (ws.length) {
+    const w = ws.reduce((a, b) => (b.busy < a.busy ? b : a));
+    const id = ++jobId;
+    const res = await new Promise((resolve) => { jobs.set(id, resolve); w.busy++; w.postMessage({ id, buf, max }, [buf]); });
+    if (!res.error) return res.img;
+    if (res.error !== 'worker failed') return null; // the decoder can't read this file: let the caller fall back
+    return decodePngInWorker(blob, max); // workers unavailable: decode here
+  }
+  const img = await decodePng(buf);
+  return img ? shrinkToFit(img, max) : null;
+}

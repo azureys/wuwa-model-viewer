@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { parseUEModel, parseMaterialJson, gamePath } from './ueformat.js';
 import { makeToonMaterial, makeOutlineMaterial } from './toon.js';
-import { decodePng, shrinkToFit } from './png.js';
+import { pngSize, decodePngInWorker } from './png.js';
 
 const textureCache = new Map();
 // jsDecode: decode PNGs in JS (Safari/iPhone, whose image decoder premultiplies alpha)
@@ -10,43 +10,51 @@ export const textureSettings = { maxSize: 2048, jsDecode: false };
 
 const WHITE = (() => { const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); t.needsUpdate = true; return t; })();
 
+function makeTexture(image, srgb) {
+  const tex = image?.data instanceof Uint8Array
+    ? new THREE.DataTexture(image.data, image.width, image.height, THREE.RGBAFormat, THREE.UnsignedByteType)
+    : new THREE.Texture(image);
+  tex.flipY = false;
+  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  if (tex.isDataTexture) {
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
 async function loadTexture(src, path, srgb = true) {
   const key = `${src.base}|${path}|${srgb}|${textureSettings.maxSize}`;
   if (textureCache.has(key)) return textureCache.get(key);
   const p = (async () => {
     try {
       const blob = await src.blob(path);
+      const max = textureSettings.maxSize;
       if (textureSettings.jsDecode) {
-        const img = await decodePng(await blob.arrayBuffer());
-        if (img) {
-          const { width, height, data } = shrinkToFit(img, textureSettings.maxSize);
-          const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
-          tex.flipY = false;
-          tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-          tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-          tex.magFilter = THREE.LinearFilter;
-          tex.minFilter = THREE.LinearMipmapLinearFilter;
-          tex.generateMipmaps = true;
-          tex.anisotropy = 4;
-          tex.needsUpdate = true;
-          return tex;
+        // decoded in background workers (same decoder and box filter as before, off the main thread)
+        const img = await decodePngInWorker(blob, max);
+        if (img) return makeTexture(img, srgb);
+      }
+      // Read the size from the PNG header so an oversized texture is decoded once, straight to its
+      // final size, instead of a full-size decode that was thrown away followed by a resizing one.
+      const size = pngSize(new Uint8Array(await blob.slice(0, 24).arrayBuffer()));
+      const opts = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
+      let bmp;
+      if (size && (size.width > max || size.height > max)) {
+        bmp = await createImageBitmap(blob, { ...opts, ...fitSize(size.width, size.height, max), resizeQuality: 'high' });
+      } else {
+        bmp = await createImageBitmap(blob, opts);
+        if (bmp.width > max || bmp.height > max) { // not a PNG we could read the size of
+          const fit = fitSize(bmp.width, bmp.height, max);
+          bmp.close?.();
+          bmp = await createImageBitmap(blob, { ...opts, ...fit, resizeQuality: 'high' });
         }
       }
-      let bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-      const max = textureSettings.maxSize;
-      if (bmp.width > max || bmp.height > max) {
-        const s = max / Math.max(bmp.width, bmp.height);
-        const w = Math.max(1, Math.round(bmp.width * s)), h = Math.max(1, Math.round(bmp.height * s));
-        bmp.close?.();
-        bmp = await createImageBitmap(blob, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-      }
-      const tex = new THREE.Texture(bmp);
-      tex.flipY = false;
-      tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-      tex.anisotropy = 4;
-      tex.needsUpdate = true;
-      return tex;
+      return makeTexture(bmp, srgb);
     } catch (e) {
       console.warn('Texture not loaded', path, e);
       return null;
@@ -55,6 +63,10 @@ async function loadTexture(src, path, srgb = true) {
   textureCache.set(key, p);
   return p;
 }
+const fitSize = (w, h, max) => {
+  const s = max / Math.max(w, h);
+  return { resizeWidth: Math.max(1, Math.round(w * s)), resizeHeight: Math.max(1, Math.round(h * s)) };
+};
 export function clearTextureCache() {
   for (const p of textureCache.values()) p.then((t) => t?.dispose());
   textureCache.clear();
@@ -120,19 +132,35 @@ function decodeOutlineNormals(lod) {
 }
 
 // Average normals of vertices sharing a position (fallback outline normals).
+// Positions are matched on a 0.01 cm grid. A numeric hash table replaces the former string keys
+// (same groups, same summing order, so the result is bit-for-bit the same, just much faster).
 function smoothNormals(positions, normals) {
   const n = positions.length / 3;
-  const map = new Map();
-  const key = (i) => `${Math.round(positions[i * 3] * 100)},${Math.round(positions[i * 3 + 1] * 100)},${Math.round(positions[i * 3 + 2] * 100)}`;
+  let cap = 1; while (cap < n * 2) cap <<= 1;
+  const mask = cap - 1;
+  const slots = new Int32Array(cap).fill(-1);   // hash slot → group
+  const kx = new Float64Array(n), ky = new Float64Array(n), kz = new Float64Array(n); // per group key
+  const sum = new Float64Array(n * 3);
+  const group = new Int32Array(n);
+  let groups = 0;
   for (let i = 0; i < n; i++) {
-    const k = key(i);
-    let a = map.get(k); if (!a) { a = [0, 0, 0]; map.set(k, a); }
-    a[0] += normals[i * 3]; a[1] += normals[i * 3 + 1]; a[2] += normals[i * 3 + 2];
+    const x = Math.round(positions[i * 3] * 100), y = Math.round(positions[i * 3 + 1] * 100), z = Math.round(positions[i * 3 + 2] * 100);
+    let h = (Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663) ^ Math.imul(z | 0, 83492791)) & mask;
+    let g;
+    for (;;) {
+      g = slots[h];
+      if (g < 0) { g = groups++; slots[h] = g; kx[g] = x; ky[g] = y; kz[g] = z; break; }
+      if (kx[g] === x && ky[g] === y && kz[g] === z) break;
+      h = (h + 1) & mask;
+    }
+    group[i] = g;
+    sum[g * 3] += normals[i * 3]; sum[g * 3 + 1] += normals[i * 3 + 1]; sum[g * 3 + 2] += normals[i * 3 + 2];
   }
   const out = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
-    const a = map.get(key(i)); const l = Math.hypot(a[0], a[1], a[2]) || 1;
-    out[i * 3] = a[0] / l; out[i * 3 + 1] = a[1] / l; out[i * 3 + 2] = a[2] / l;
+    const g = group[i] * 3; const ax = sum[g], ay = sum[g + 1], az = sum[g + 2];
+    const l = Math.hypot(ax, ay, az) || 1;
+    out[i * 3] = ax / l; out[i * 3 + 1] = ay / l; out[i * 3 + 2] = az / l;
   }
   return out;
 }
@@ -296,11 +324,26 @@ export class Rig {
     }
   }
 
-  async addModel(src, path, { onStatus, label } = {}) {
+  // Reads and parses a model and starts decoding its textures. Several models can be prepared at
+  // once (in parallel); addModel then puts them together in order.
+  static prepare(src, path) {
+    const p = src.buffer(path).then((buf) => {
+      const model = parseUEModel(buf);
+      const lod = model.lods[0];
+      if (!lod) throw new Error(`${model.name}: the model has no LODs`);
+      const modelDir = path.split('/').slice(0, -1).join('/');
+      const mats = Promise.all(lod.materials.map((m) => loadMaterialSet(src, m, modelDir)));
+      mats.catch(() => {});
+      return { model, mats };
+    });
+    p.catch(() => {});
+    return p;
+  }
+
+  async addModel(src, path, { onStatus, label, prepared } = {}) {
     onStatus?.('Loading mesh…');
-    const model = parseUEModel(await src.buffer(path));
+    const { model, mats: matsPromise } = await (prepared ?? Rig.prepare(src, path));
     const lod = model.lods[0];
-    if (!lod) throw new Error(`${model.name}: the model has no LODs`);
     const boneObjs = this.mergeBones(model);
     const boneIndex = new Map(this.bones.map((b, i) => [b, i]));
     const boneMap = boneObjs.map((b) => boneIndex.get(b));
@@ -308,8 +351,7 @@ export class Rig {
     const smoothed = smoothNormals(lod.positions, lod.normals ?? new Float32Array(lod.positions.length));
     const sections = sectionGeometries(lod, skin, decodeOutlineNormals(lod), smoothed);
     onStatus?.('Loading textures…');
-    const modelDir = path.split('/').slice(0, -1).join('/');
-    const mats = await Promise.all(lod.materials.map((m) => loadMaterialSet(src, m, modelDir)));
+    const mats = await matsPromise;
     const entry = { name: label ?? model.name, file: path, model, meshes: [], visible: true };
     for (const s of sections) {
       const ms = mats[s.matIndex];

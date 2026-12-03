@@ -81,8 +81,16 @@ async function openModel(id, name) {
     const rig = new Rig(name);
     S.rig = rig;
     viewer.world.add(rig.group);
-    await rig.addModel(pkg, S.cat.main.path, { onStatus: status, label: 'Character' });
-    for (const p of S.cat.parts) await rig.addModel(pkg, p.path, { onStatus: status, label: p.name });
+    // Read every piece, its textures and the first animation all at once; then assemble in order.
+    const first = defaultAnim();
+    if (first) {
+      loadAnim(pkg, first).catch(() => {});
+      const rib = ribbonFor(first, S.cat.charAnims);
+      if (rib) loadAnim(pkg, rib).catch(() => {});
+    }
+    const pieces = [S.cat.main, ...S.cat.parts].map((p) => Rig.prepare(pkg, p.path));
+    await rig.addModel(pkg, S.cat.main.path, { onStatus: status, label: 'Character', prepared: pieces[0] });
+    for (const [i, p] of S.cat.parts.entries()) await rig.addModel(pkg, p.path, { onStatus: status, label: p.name, prepared: pieces[i + 1] });
     S.mixer = new THREE.AnimationMixer(rig.space);
     pose.setRig(rig); springs.setRig(rig);
     // props sharing the body skeleton are skinned to it; others get their own rig
@@ -97,7 +105,6 @@ async function openModel(id, name) {
     viewer.setFloorHeight(box.min.y + 0.002);
     restoreModelPrefs();
     // default animation: an idle from the menu set
-    const first = defaultAnim();
     if (first) await playAnim(first);
     status(null);
     toast(`${name} loaded`);
