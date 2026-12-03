@@ -68,7 +68,7 @@ export class FaceExpression {
         this.nextBlink -= dt;
         if (this.nextBlink <= 0) { this.blinkT = 0; this.nextBlink = 2 + Math.random() * 4; if (Math.random() < 0.15) this.nextBlink = 0.25; }
       } else {
-        this.blinkT += dt;
+        this.blinkT += Math.min(dt, 0.05); // slow frames still show the closed lid
         const D = 0.16;
         blink = this.blinkT < D ? Math.sin((this.blinkT / D) * Math.PI) : 0;
         if (this.blinkT >= D) this.blinkT = -1;
