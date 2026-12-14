@@ -4,6 +4,7 @@ import { Viewer, LIGHT_PRESETS, LIGHT_TYPES, newLight } from './viewer.js';
 import { Rig, textureSettings, clearTextureCache, computeIslands, setIslandHidden, setAllIslandsHidden } from './character.js';
 import { loadAnim, buildClip, sampleCurve, describeAnims, ribbonFor, ribbonTrackFilter, removeTracksFor, isFightAnim } from './animation.js';
 import { toonGlobals } from './toon.js';
+import { setGameShading, updateGameShading } from './gameshade.js';
 import { PoseTool, SpringBones, BODY_PARTS, FINGER_PARTS } from './pose.js';
 import * as platform from './platform.js';
 import { initMusic } from './music.js';
@@ -75,13 +76,14 @@ viewer.setLights(platform.store.get('lights', null)?.map((l) => newLight(l.type,
 }
 function pickBackground(name) { viewer.setBackground(name); platform.store.set('bg', viewer.bg); }
 viewer.setFloor(platform.store.get('floor', 'shadow'));
-const LOOK_DEFAULTS = { outline: 1, outlineOn: true, rim: 0.6, soft: 1, selfShadow: false, spec: 1, sat: 1, exposure: 1, renderScale: Math.min(devicePixelRatio, platform.isMobile ? 1.75 : 2), texSize: platform.isMobile ? 1024 : 2048, solid: false };
+const LOOK_DEFAULTS = { outline: 1, outlineOn: true, rim: 0.6, soft: 1, selfShadow: false, spec: 1, sat: 1, exposure: 1, game: false, renderScale: Math.min(devicePixelRatio, platform.isMobile ? 1.75 : 2), texSize: platform.isMobile ? 1024 : 2048, solid: false };
 const look = Object.assign({ ...LOOK_DEFAULTS }, platform.store.get('look', {}));
 function applyLook() {
   toonGlobals.uOutlineScale.value = look.outline; toonGlobals.uOutlineOn.value = look.outlineOn ? 1 : 0;
   toonGlobals.uRimStrength.value = look.rim; toonGlobals.uShadowSoft.value = look.soft;
   toonGlobals.uSelfShadow.value = look.selfShadow ? 1 : 0; toonGlobals.uSpecStrength.value = look.spec;
   toonGlobals.uSaturation.value = look.sat; toonGlobals.uExposure.value = look.exposure;
+  setGameShading(look.game);
   textureSettings.maxSize = look.texSize;
   textureSettings.jsDecode = platform.isSafari;
   document.body.classList.toggle('solid', !!look.solid);
@@ -591,6 +593,16 @@ function stepSprings(a, dt) {
   s.enabled = springs.enabled; s.stiffness = springs.stiffness; s.gravity = springs.gravity; s.damping = springs.damping;
   s.update(dt);
 }
+// game shading follows the main light and each head (gameshade.js); no-op while it is off
+viewer.onBeforeRender.push(() => {
+  const rigs = [];
+  for (const a of actors) {
+    if (!a.rig || a.loading) continue;
+    rigs.push(a.rig);
+    for (const x of a.extras ?? []) for (const p of x.pieces ?? []) if (p.rig) rigs.push(p.rig);
+  }
+  updateGameShading(viewer, rigs);
+});
 viewer.onBeforeRender.push((dt) => {
   for (const a of actors) {
     if (!a.rig || a.loading || !a.root.visible) continue;
@@ -1216,6 +1228,8 @@ function renderLookTab(body) {
   body.append(toggle('Show outline', look.outlineOn, (v) => { look.outlineOn = v; applyLook(); }));
   body.append(slider('Outline width', { min: 0, max: 4, value: look.outline, onInput: (v) => { look.outline = v; applyLook(); } }));
   body.append(h('h3', {}, 'Shading'));
+  body.append(toggle('Game shading (beta)', !!look.game, (v) => { look.game = v; applyLook(); }));
+  body.append(h('p', { class: 'hint' }, "Closer to the game: shadow colours from the character's ramp map, face shadows from its SDF map, and one main light (the first directional light). The other lights and the shading sliders below don't affect it."));
   body.append(slider('Shadow softness', { min: 0.1, max: 5, value: look.soft, onInput: (v) => { look.soft = v; applyLook(); } }));
   body.append(slider('Rim light', { min: 0, max: 3, value: look.rim, onInput: (v) => { look.rim = v; applyLook(); } }));
   body.append(slider('Specular highlights', { min: 0, max: 3, value: look.spec, onInput: (v) => { look.spec = v; applyLook(); } }));

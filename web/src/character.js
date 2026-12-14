@@ -27,7 +27,7 @@ function makeTexture(image, srgb) {
   return tex;
 }
 
-async function loadTexture(src, path, srgb = true) {
+export async function loadTexture(src, path, srgb = true) {
   const key = `${src.base}|${path}|${srgb}|${textureSettings.maxSize}`;
   if (textureCache.has(key)) return textureCache.get(key);
   const p = (async () => {
@@ -107,7 +107,28 @@ async function loadMaterialSet(src, matRef, modelDir) {
     maskPath ? loadTexture(src, maskPath, false) : null,
     olTexPath ? loadTexture(src, olTexPath, true) : null,
   ]);
-  return { mat, ol, map: map ?? WHITE, maskMap, olMap };
+  return { mat, ol, map: map ?? WHITE, maskMap, olMap, game: { src, paths: gameTexturePaths(src, mat, modelDir) } };
+}
+
+// Game shading (gameshade.js): the extra maps the game's toon shader reads, found by file-name suffix
+// the way the Blender "Wuwa Setup Wizard" does (T_X_ID, T_X_HM, T_X_FTM, …_SDF, ramp). Paths only:
+// they are loaded when game shading is turned on.
+const GAME_SUFFIX = { ID: 'id', HM: 'hm', FTM: 'ftm', HET: 'het', RGID: 'rgid', EM: 'em' };
+function gameTexturePaths(src, mat, modelDir) {
+  const out = {};
+  for (const t of Object.values(mat?.textures ?? {})) {
+    if (!t?.ObjectPath) continue;
+    const p = gamePath(t.ObjectPath);
+    const name = p.split('/').pop();
+    let k;
+    if (/SDF/i.test(name)) k = 'sdf';
+    else if (/ramp/i.test(name) || /_Skin$/i.test(name)) k = 'ramp';
+    else k = GAME_SUFFIX[/_([A-Za-z]+)\d*$/.exec(name)?.[1].toUpperCase()];
+    if (!k || out[k]) continue;
+    const f = src.find(p + '.png', modelDir) ?? src.find(name + '.png', modelDir);
+    if (f) out[k] = f;
+  }
+  return out;
 }
 
 // Decode the smoothed outline normal the exporter packs (octahedral, tangent space) in UV channel 1.
@@ -285,6 +306,7 @@ export class Rig {
     this.morphIndex = new Map();          // morph name → [{mesh, slot}]
     this.morphMeta = [];                  // [{name, group}]
     this.flash = { value: 0 };            // brief glow when this character is picked in a scene with several
+    this.gameU = { uFaceFlip: { value: 0 }, uFaceRange: { value: 1 } }; // game shading: face shadow, per character
   }
 
   // Adds the bones of `model`, reusing bones that already exist by name. Returns index map.
@@ -363,7 +385,7 @@ export class Rig {
     for (const s of sections) {
       const ms = mats[s.matIndex];
       const sectionId = sectionSeq++;
-      const material = makeToonMaterial({ name: s.matRef.name, mat: ms.mat, map: ms.map, maskMap: ms.maskMap, sectionId, flash: this.flash });
+      const material = makeToonMaterial({ name: s.matRef.name, mat: ms.mat, map: ms.map, maskMap: ms.maskMap, sectionId, flash: this.flash, game: ms.game, rigU: this.gameU });
       const mesh = new THREE.SkinnedMesh(s.geometry, material);
       mesh.name = s.matRef.name;
       mesh.frustumCulled = false;

@@ -6,6 +6,7 @@ import a `.zip` you downloaded yourself.
 
 ## Features
 - Toon rendering with outlines, per-material shadow colors and rim light.
+- Game shading (beta, Look tab): closer to the game, ported from the free "Gathering Wives" Blender shader: shadow colours from the character's ramp map, face shadows from its SDF face map, hair highlight from the HM map, parallax iris from the eye mask; follows one main light. `web/src/gameshade.js`, GLSL in `web/src/toon.js`.
 - The package's animations (menu, gestures, combat) with ribbons and facial expressions.
 - Weapon picker in the top bar: the chosen weapon appears in every animation that uses one; animation props appear with their animation.
 - Pose tool: per-bone rotation, hand/foot IK, undo, mirror, export/import/save poses.
@@ -41,3 +42,7 @@ on every push to `main` that touches `web/`.
 ```
 cd android && ./gradlew assembleDebug   # needs the Android SDK (compileSdk 35)
 ```
+
+## Credits
+- Game shading is a port of the node logic of the "Gathering Wives" shader from the Blender addon
+  [Wuwa Setup Wizard](https://github.com/akatsuki-cg/Wuwa_Setup_Wizard) by Akatsuki (GPL-3.0).

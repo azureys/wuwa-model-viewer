@@ -24,6 +24,11 @@ export const toonGlobals = {
   uBlushL: { value: new THREE.Vector3() },
   uBlushR: { value: new THREE.Vector3() },
   uBlushRadius: { value: 0.02 },
+  // Game shading (gameshade.js): the in-game toon model, after the "Gathering Wives" Blender shader.
+  uGame: { value: 0 },
+  uMainLightV: { value: new THREE.Vector3(0, 0, 1) },   // main light, view space, towards the light
+  uMainLightCol: { value: new THREE.Color(1, 1, 1) },
+  uGameShadowColor: { value: new THREE.Color(0.4854, 0.4904, 0.5) },
 };
 
 const vertexCommon = /* glsl */`
@@ -108,11 +113,49 @@ uniform float uBlush;
 uniform vec3 uBlushL;
 uniform vec3 uBlushR;
 uniform float uBlushRadius;
+uniform float uGame;
+uniform vec3 uMainLightV;
+uniform vec3 uMainLightCol;
+uniform vec3 uGameShadowColor;
+uniform sampler2D uIdMap;
+uniform sampler2D uHmMap;
+uniform sampler2D uFtmMap;
+uniform sampler2D uSdfMap;
+uniform sampler2D uRampMap;
+uniform sampler2D uEmMap;
+uniform float uHasEm;
+uniform float uHasId;
+uniform float uHasHm;
+uniform float uHasFtm;
+uniform float uHasSdf;
+uniform float uHasRamp;
+uniform float uFaceFlip;
+uniform float uFaceRange;
 varying vec2 vUv;
 varying vec3 vNormalV;
 varying vec3 vViewPos;
 varying float vHide;
 varying vec4 vCol;
+
+// ---- game shading helpers (node groups of the Blender shader) ----
+float gwSmooth(float e0, float e1, float x) { float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+float gwSmoother(float x) { x = clamp(x, 0.0, 1.0); return x * x * x * (x * (x * 6.0 - 15.0) + 10.0); }
+// The ramp map is sampled in Blender's UV space (origin bottom-left); our textures are not flipped.
+vec3 gwRamp(float x, float yBlender) {
+  return uHasRamp > 0.5 ? texture2D(uRampMap, vec2(clamp(x, 0.002, 0.998), clamp(1.0 - yBlender, 0.002, 0.998))).rgb : uShadowTint;
+}
+vec3 gwRgb2Hsv(vec3 c) {
+  vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+  float d = q.x - min(q.w, q.y);
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
+}
+vec3 gwHsv2Rgb(vec3 c) {
+  vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+  return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+}
+vec3 gwScreen(vec3 a, vec3 b) { return 1.0 - (1.0 - a) * (1.0 - b); }
 
 float toonStep(float ndl) {
   float h = ndl * 0.5 + 0.5;
@@ -122,7 +165,21 @@ float toonStep(float ndl) {
 
 void main() {
   if (vHide > 0.5) discard;
-  vec4 tex = texture2D(map, vUv);
+  // game shading, eyes: parallax iris depth from the eye mask (EM map: G = sclera, R = iris glow)
+  vec2 uvM = vUv;
+  vec4 em = vec4(0.0, 1.0, 0.0, 1.0);
+  if (uGame > 0.5 && uKind == 3 && uHasEm > 0.5) {
+    em = texture2D(uEmMap, vUv);
+    vec3 p = -vViewPos, n = normalize(vNormalV), I = normalize(vViewPos);
+    vec3 dp1 = dFdx(p), dp2 = dFdy(p);
+    vec2 duv1 = dFdx(vUv), duv2 = dFdy(vUv);
+    vec3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    T = normalize(T + 1e-8); B = normalize(B + 1e-8);
+    uvM = mix(vUv - 0.175 * vec2(dot(I, T), dot(I, B)), vUv, em.g);
+  }
+  vec4 tex = texture2D(map, uvM);
   vec3 albedo = tex.rgb * uTint;
   float alpha = 1.0;
   if (uAlphaMode == 1) { if (tex.a < uAlphaCut) discard; }
@@ -201,7 +258,59 @@ void main() {
   #endif
 
   vec3 color;
-  if (uKind == 3 || uKind == 4) {
+  bool gameBody = uGame > 0.5 && (uKind == 0 || uKind == 1);
+  bool gameFace = uGame > 0.5 && uKind == 2 && uHasSdf > 0.5;
+  if (gameFace) {
+    // Face: the game's signed-distance face shadow map (R, weighted by A) against the light's angle
+    // to the head (uFaceRange / uFaceFlip come from gameshade.js), plus the soft cheek gradient in B.
+    vec2 fuv = vUv;
+    if (uFaceFlip > 0.5) fuv.x = 1.0 - fuv.x;
+    vec4 sdf = texture2D(uSdfMap, fuv);
+    float val = sdf.r * (sdf.a + 0.5);
+    float h = min((1.0 - 0.075) / 2.0, 0.5);
+    float base = (1.0 - uFaceRange) * 2.0 - 0.5;
+    float lo = h + base, hi = max(1.0 - h, 0.5) + base;
+    float litF = gwSmoother((val - lo) / (hi - lo));
+    float fs = clamp(clamp(1.0 - litF, 0.0, 1.0) - 0.01, 0.0, 1.0);
+    float s = clamp(fs + clamp(clamp(1.0 - sdf.b, 0.0, 1.0) - 0.5, 0.0, 1.0) * 0.5, 0.0, 1.0);
+    vec3 rampC = gwRamp(litF - clamp(0.55 - sdf.b, 0.0, 1.0), 0.9);
+    vec3 sh = mix(rampC, uGameShadowColor * vec3(1.0, 0.7084, 0.686), 0.888);
+    vec3 hsv = gwRgb2Hsv(mix(vec3(1.0), sh, s));
+    hsv.y *= 0.8; hsv.z *= 1.075;
+    vec3 tone = mix(vec3(1.0), gwHsv2Rgb(hsv) * 0.75, s) + 0.1 * rampC;
+    color = albedo * tone * uMainLightCol;
+  } else if (gameBody) {
+    // Body and hair: half-lambert step from the main light, the diffuse alpha as baked occlusion,
+    // shadow colour from the ramp map (row picked by the FTM / ID maps), skin tinted warmer.
+    vec3 Lm = normalize(uMainLightV);
+    float ndl = dot(N, Lm);
+    float a2 = gwSmoother(uAlphaMode == 0 ? tex.a : 1.0);
+    float den = 1.0 - ndl;
+    float dodge = a2 <= 0.0 ? 0.0 : (den <= 0.0 ? 1.0 : min(a2 / den, 1.0));
+    float msk = gwSmoother(gwSmooth(-0.25, 0.25, dodge));
+    vec4 hm = uHasHm > 0.5 ? texture2D(uHmMap, vUv) : vec4(0.0, 0.0, 1.0, 1.0);
+    if (uKind == 1 && uHasHm > 0.5) msk = gwSmooth(0.0, 0.005, hm.g);
+    float lit = ndl * 0.5 + 1.0;
+    float s = clamp((1.1 - lit * msk) / 0.1, 0.0, 1.0);
+    s = pow(s, uKind == 1 ? 1.0 : 1.25);
+    vec4 idc = uHasId > 0.5 ? texture2D(uIdMap, vUv) : vec4(0.0, 0.0882, 0.0, 1.0);
+    float skin = gwSmooth(0.01, 0.4, idc.r);
+    vec4 ftm = uHasFtm > 0.5 ? texture2D(uFtmMap, vUv) : vec4(1.0, 0.0, 0.5, 0.0);
+    vec3 rampC = gwRamp((lit - 0.0314) * 0.5 * msk, mix((1.0 - ftm.g) * 0.5, 0.9, skin));
+    vec3 sh = mix(rampC, uGameShadowColor * mix(vec3(1.0), vec3(1.0, 0.7084, 0.686), skin), 0.888) * 0.75;
+    vec3 tone = mix(vec3(1.0), sh, s) + 0.1 * rampC;
+    // hair: the HM map's highlight band, a little stronger facing the camera
+    float hl = mix(0.5, 1.0, ndv) * hm.r * 0.63 * step(0.5, hm.b);
+    vec3 diff = albedo + albedo * 0.634 * hl;
+    color = diff * tone * uMainLightCol;
+    // weak rim: brightens the silhouette on the lit side
+    float rimM = smoothstep(0.55, 0.85, 1.0 - ndv) * smoothstep(-0.2, 0.4, ndl) * uRimStrength;
+    color = mix(color, mix(color, gwScreen(color, color), 0.4), clamp(rimM, 0.0, 1.0));
+  } else if (uGame > 0.5 && uKind == 3) {
+    // Eyes: self-lit, a touch of the main light, and the iris glow of the eye mask
+    float ndlE = clamp(dot(N, normalize(uMainLightV)), 0.0, 1.0);
+    color = (albedo * (0.9 + 0.1 * ndlE) + albedo * em.r * 0.5 * uHasEm) * uMainLightCol;
+  } else if (uKind == 3 || uKind == 4) {
     // Eyes and effects: mostly self-lit
     float l = dot(lightSum, vec3(0.333));
     color = albedo * mix(1.0, clamp(l, 0.0, 1.6), 0.35);
@@ -209,8 +318,10 @@ void main() {
     // lit areas reach the full albedo, unlit areas fall to albedo * shadow tint
     color = albedo * lightSum;
   }
-  color += spec * mix(albedo, vec3(1.0), 0.5);
-  color += rim * uRimStrength * mix(albedo, vec3(1.0), 0.35) * 0.5;
+  if (!gameBody && !gameFace && !(uGame > 0.5 && uKind == 3)) {
+    color += spec * mix(albedo, vec3(1.0), 0.5);
+    color += rim * uRimStrength * mix(albedo, vec3(1.0), 0.35) * 0.5;
+  }
 
   if (uKind == 2 && uBlush > 0.001) {
     vec3 p = -vViewPos;
@@ -296,7 +407,7 @@ function classifyMaterial(name, mat) {
   return 0;
 }
 
-export function makeToonMaterial({ name, mat, map, maskMap, sectionId, flash = { value: 0 } }) {
+export function makeToonMaterial({ name, mat, map, maskMap, sectionId, flash = { value: 0 }, game = null, rigU = null }) {
   const kind = classifyMaterial(name, mat);
   const scal = mat?.scalars ?? {};
   const cols = mat?.colors ?? {};
@@ -327,12 +438,17 @@ export function makeToonMaterial({ name, mat, map, maskMap, sectionId, flash = {
   uniforms.maskMap.value = maskMap ?? null;
   Object.assign(uniforms, toonGlobals);
   uniforms.uFlash = flash;
+  // game shading: extra maps, loaded on demand by gameshade.js (paths in userData.game)
+  for (const u of ['uIdMap', 'uHmMap', 'uFtmMap', 'uSdfMap', 'uRampMap', 'uEmMap']) uniforms[u] = { value: null };
+  for (const u of ['uHasId', 'uHasHm', 'uHasFtm', 'uHasSdf', 'uHasRamp', 'uHasEm']) uniforms[u] = { value: 0 };
+  Object.assign(uniforms, rigU ?? { uFaceFlip: { value: 0 }, uFaceRange: { value: 1 } });
   const m = new THREE.ShaderMaterial({
     name, uniforms, vertexShader: toonVertex, fragmentShader: toonFragment, lights: true,
     side: THREE.DoubleSide, transparent: alphaMode === 2, depthWrite: alphaMode !== 2,
   });
   if (alphaMode === 2 && /Additive/i.test(blendStr)) m.blending = THREE.AdditiveBlending;
   m.userData.kind = kind;
+  if (game && Object.keys(game.paths).length) m.userData.game = game;
   return m;
 }
 
