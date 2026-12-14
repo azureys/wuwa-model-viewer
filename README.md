@@ -9,7 +9,7 @@ import a `.zip` you downloaded yourself.
 - Game shading (beta, Look tab): closer to the game, ported from the free "Gathering Wives" Blender shader: shadow colours from the character's ramp map, face shadows from its SDF face map, hair highlight from the HM map, parallax iris from the eye mask; follows one main light. `web/src/gameshade.js`, GLSL in `web/src/toon.js`.
 - The package's animations (menu, gestures, combat) with ribbons and facial expressions.
 - Weapon picker in the top bar: the chosen weapon appears in every animation that uses one; animation props appear with their animation.
-- Pose tool: per-bone rotation, hand/foot IK, undo, mirror, export/import/save poses.
+- Pose tool: per-bone rotation, hand/foot IK, undo, mirror, export/import/save poses, and ready-made poses (standing, hands on hips, sitting on a chair or on the floor, crouching, lying down) built from limb directions so they fit every character (`web/src/posepresets.js`).
 - Simple physics for hair, skirts and ribbons.
 - Clothes: hide material sections, "scissors mode" to hide loose pieces by tapping them, piece list.
 - Face: every morph target, with search.

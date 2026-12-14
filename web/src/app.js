@@ -5,6 +5,7 @@ import { Rig, textureSettings, clearTextureCache, computeIslands, setIslandHidde
 import { loadAnim, buildClip, sampleCurve, describeAnims, ribbonFor, ribbonTrackFilter, removeTracksFor, isFightAnim } from './animation.js';
 import { toonGlobals } from './toon.js';
 import { setGameShading, updateGameShading } from './gameshade.js';
+import { POSE_PRESETS, applyPosePreset } from './posepresets.js';
 import { PoseTool, SpringBones, BODY_PARTS, FINGER_PARTS } from './pose.js';
 import * as platform from './platform.js';
 import { initMusic } from './music.js';
@@ -889,6 +890,19 @@ function resetPose() {
   toast('Pose reset');
 }
 const resetBtn = (label, onclick) => h('button', { class: 'btn reset-btn', onclick }, icon('reset'), label);
+// Ready-made poses (posepresets.js): applied from the bind pose, editable afterwards with the pose tool.
+function applyPresetPose(p) {
+  if (!S.rig) return;
+  pose.setActive(true); S.playing = false;
+  pose.pushUndo();
+  S.bindPose = false;
+  applyPosePreset(S.rig, p);
+  cur().springs.reset();
+  cur().root.updateMatrixWorld(true);
+  updatePlayer();
+  toast(p.note ? `${p.label}: ${p.note}` : p.label);
+  renderTab();
+}
 function renderPoseTab(body) {
   body.append(h('h3', {}, 'Pose tool'));
   body.append(toggle('Edit pose (freezes the animation)', pose.active, (v) => {
@@ -929,6 +943,8 @@ function renderPoseTab(body) {
   }
   body.append(resetBtn('Reset pose', () => { resetPose(); renderTab(); }));
   body.append(h('h3', {}, 'Poses'));
+  body.append(h('p', { class: 'hint' }, 'Ready-made poses (you can adjust them afterwards with the pose tool):'));
+  body.append(h('div', { class: 'chips' }, POSE_PRESETS.map((p) => h('button', { class: 'chip small', onclick: () => applyPresetPose(p) }, p.label))));
   body.append(h('div', { class: 'grid3' },
     h('button', { class: 'btn', onclick: () => {
       const data = JSON.stringify(pose.capture(), null, 1);
@@ -1229,7 +1245,11 @@ function renderLookTab(body) {
   body.append(slider('Outline width', { min: 0, max: 4, value: look.outline, onInput: (v) => { look.outline = v; applyLook(); } }));
   body.append(h('h3', {}, 'Shading'));
   body.append(toggle('Game shading (beta)', !!look.game, (v) => { look.game = v; applyLook(); }));
-  body.append(h('p', { class: 'hint' }, "Closer to the game: shadow colours from the character's ramp map, face shadows from its SDF map, and one main light (the first directional light). The other lights and the shading sliders below don't affect it."));
+  body.append(h('p', { class: 'hint' }, "Closer to the game: shadow colours from the character's ramp map, face shadows from its SDF map, and one main light (the first directional light). The other lights and the shadow softness and specular sliders don't affect it; rim light, exposure and saturation do."));
+  body.append(resetBtn('Reset shading and color', () => {
+    for (const k of ['outline', 'outlineOn', 'rim', 'soft', 'selfShadow', 'spec', 'sat', 'exposure']) look[k] = LOOK_DEFAULTS[k];
+    applyLook(); renderTab(); toast('Shading and color back to default');
+  }));
   body.append(slider('Shadow softness', { min: 0.1, max: 5, value: look.soft, onInput: (v) => { look.soft = v; applyLook(); } }));
   body.append(slider('Rim light', { min: 0, max: 3, value: look.rim, onInput: (v) => { look.rim = v; applyLook(); } }));
   body.append(slider('Specular highlights', { min: 0, max: 3, value: look.spec, onInput: (v) => { look.spec = v; applyLook(); } }));
