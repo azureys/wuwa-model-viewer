@@ -791,17 +791,19 @@ function visibleMeshes() {
   return out;
 }
 const cutHistory = [];
+// fine cut: the scissors take smaller pieces (parts welded onto others, like a toe ring)
+let fineCut = platform.store.get('fineCut', false);
 function cutAt(ray) {
   const list = visibleMeshes();
   const hits = ray.intersectObjects(list.map((x) => x.section.mesh), false);
   for (const hit of hits) {
     const it = list.find((x) => x.section.mesh === hit.object);
-    const isl = computeIslands(it.section.geometry);
+    const isl = computeIslands(it.section.geometry, fineCut);
     const v = hit.face.a;
     const island = isl.vertIsland[v];
-    if (it.section.hidden.has(island)) continue; // already hidden: look behind it
-    setIslandHidden(it.section, island, true);
-    cutHistory.push({ section: it.section, island, actor: cur() });
+    if ((fineCut ? it.section.hiddenFine : it.section.hidden).has(island)) continue; // already hidden: look behind it
+    setIslandHidden(it.section, island, true, fineCut);
+    cutHistory.push({ section: it.section, island, fine: fineCut, actor: cur() });
     saveModelPrefs();
     toast(`Piece hidden (${it.section.label}). Tap “Undo” to bring it back.`);
     if (S.tab === 'parts') renderTab();
@@ -815,7 +817,7 @@ function saveModelPrefs(a = cur()) {
   if (!a.rig) return;
   const sections = {};
   for (const { model, section } of a.rig.allSections()) {
-    sections[model.file + '|' + section.name] = { v: section.visible, h: [...section.hidden] };
+    sections[model.file + '|' + section.name] = { v: section.visible, h: [...section.hidden], hf: [...(section.hiddenFine ?? [])] };
   }
   platform.store.set(prefsKey(a), { sections, models: a.rig.models.map((m) => m.visible), weapon: a.weapon ? a.weapon.entry.name : null, hiddenProps: [...a.hiddenProps] });
 }
@@ -825,6 +827,7 @@ function restoreModelPrefs(a = cur()) {
     const s = p.sections?.[model.file + '|' + section.name]; if (!s) continue;
     a.rig.setSectionVisible(model, section, s.v);
     for (const i of s.h ?? []) setIslandHidden(section, i, true);
+    for (const i of s.hf ?? []) setIslandHidden(section, i, true, true);
   }
   p.models?.forEach((v, i) => a.rig.models[i] && a.rig.setModelVisible(a.rig.models[i], v));
   a.hiddenProps = new Set(p.hiddenProps ?? []);
@@ -1148,18 +1151,21 @@ function renderPartsTab(body) {
   }
   body.append(h('div', { class: 'grid3' },
     h('button', { class: 'btn' + (S.cutMode ? ' on' : ''), onclick: () => { setCutMode(!S.cutMode); renderTab(); } }, S.cutMode ? '✂ On' : '✂ Scissors'),
-    h('button', { class: 'btn', onclick: () => { const c = cutHistory.pop(); if (c) { setIslandHidden(c.section, c.island, false); saveModelPrefs(c.actor); renderTab(); } } }, '↶ Undo'),
+    h('button', { class: 'btn', onclick: () => { const c = cutHistory.pop(); if (c) { setIslandHidden(c.section, c.island, false, c.fine); saveModelPrefs(c.actor); renderTab(); } } }, '↶ Undo'),
     h('button', { class: 'btn', onclick: () => {
-      for (const { model, section } of S.rig.allSections()) { for (const i of [...section.hidden]) setIslandHidden(section, i, false); S.rig.setSectionVisible(model, section, true); }
+      for (const { model, section } of S.rig.allSections()) { section.hiddenFine?.clear(); for (const i of [...section.hidden]) setIslandHidden(section, i, false); setIslandHidden(section, -1, false); S.rig.setSectionVisible(model, section, true); }
       S.rig.models.forEach((m) => S.rig.setModelVisible(m, true)); cutHistory.length = 0; saveModelPrefs(); renderTab();
     } }, '⟲ All'),
   ));
-  if (S.cutMode) body.append(h('p', { class: 'hint' }, 'Tap a piece of the model to hide it. You can lower this panel to see better.'));
+  if (S.cutMode) {
+    body.append(h('p', { class: 'hint' }, 'Tap a piece of the model to hide it. You can lower this panel to see better.'));
+    body.append(toggle('Fine cut (small parts joined to others: rings, straps…)', fineCut, (v) => { fineCut = v; platform.store.set('fineCut', v); }));
+  }
   for (const model of S.rig.models) {
     body.append(h('div', { class: 'lrow' }, h('span', { class: 'name' }, h('b', {}, model.name)), sw(model.visible, (v) => { S.rig.setModelVisible(model, v); saveModelPrefs(); })));
     for (const s of model.meshes) {
       body.append(h('div', { class: 'lrow', style: { paddingLeft: '12px' } },
-        h('span', { class: 'name' }, s.label, s.hidden.size ? h('span', { class: 'sub' }, ` · ${s.hidden.size} hidden`) : null),
+        h('span', { class: 'name' }, s.label, s.hidden.size + (s.hiddenFine?.size ?? 0) ? h('span', { class: 'sub' }, ` · ${s.hidden.size + (s.hiddenFine?.size ?? 0)} hidden`) : null),
         h('button', { class: 'ic', title: 'Highlight', onclick: () => { toonGlobals.uHighlight.value = s.sectionId; setTimeout(() => { if (toonGlobals.uHighlight.value === s.sectionId) toonGlobals.uHighlight.value = -1; }, 1500); } }, '👁'),
         h('button', { class: 'ic', title: 'Pieces', onclick: () => renderIslands(model, s) }, '⋯'),
         sw(s.visible, (v) => { S.rig.setSectionVisible(model, s, v); saveModelPrefs(); })));

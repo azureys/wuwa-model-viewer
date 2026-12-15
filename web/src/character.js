@@ -425,7 +425,7 @@ export class Rig {
       }
       entry.meshes.push({
         name: s.matRef.name, label: prettySection(s.matRef.name, model.name), mesh, outline, visible: true,
-        geometry: s.geometry, islands: null, hidden: new Set(), sectionId,
+        geometry: s.geometry, islands: null, hidden: new Set(), hiddenFine: new Set(), sectionId,
       });
     }
     this.models.push(entry);
@@ -473,8 +473,12 @@ function prettySection(matName, modelName) {
 // ---------- Loose pieces ("islands") for hiding individual garments ----------
 
 // Connected components of one section, joining vertices that share a position (UV seams).
-export function computeIslands(geometry) {
-  if (geometry.userData.islands) return geometry.userData.islands;
+// Pieces of a section, for the scissors. Normal pieces join triangles that share vertices and vertices that
+// sit at the same spot (UV seams split one surface into several vertex sets). fine: only shared vertices, so
+// parts the artist welded onto another surface (a toe ring, a strap) come apart as their own pieces.
+export function computeIslands(geometry, fine = false) {
+  const cacheKey = fine ? 'islandsFine' : 'islands';
+  if (geometry.userData[cacheKey]) return geometry.userData[cacheKey];
   const pos = geometry.attributes.position.array;
   const index = geometry.index.array;
   const n = pos.length / 3;
@@ -482,10 +486,12 @@ export function computeIslands(geometry) {
   for (let i = 0; i < n; i++) parent[i] = i;
   const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
   const unite = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[a] = b; };
-  const seen = new Map();
-  for (let i = 0; i < n; i++) {
-    const k = `${Math.round(pos[i * 3] * 50)},${Math.round(pos[i * 3 + 1] * 50)},${Math.round(pos[i * 3 + 2] * 50)}`;
-    const o = seen.get(k); if (o === undefined) seen.set(k, i); else unite(i, o);
+  if (!fine) {
+    const seen = new Map();
+    for (let i = 0; i < n; i++) {
+      const k = `${Math.round(pos[i * 3] * 50)},${Math.round(pos[i * 3 + 1] * 50)},${Math.round(pos[i * 3 + 2] * 50)}`;
+      const o = seen.get(k); if (o === undefined) seen.set(k, i); else unite(i, o);
+    }
   }
   for (let i = 0; i < index.length; i += 3) { unite(index[i], index[i + 1]); unite(index[i], index[i + 2]); }
   const ids = new Map(); const vertIsland = new Int32Array(n); const sizes = [];
@@ -498,23 +504,29 @@ export function computeIslands(geometry) {
   for (let i = 0; i < n; i++) { const c = centers[vertIsland[i]]; c[0] += pos[i * 3]; c[1] += pos[i * 3 + 1]; c[2] += pos[i * 3 + 2]; }
   centers.forEach((c, i) => { c[0] /= sizes[i]; c[1] /= sizes[i]; c[2] /= sizes[i]; });
   const res = { vertIsland, sizes, centers, count: sizes.length };
-  geometry.userData.islands = res;
+  geometry.userData[cacheKey] = res;
   return res;
 }
 
 // Hide or show every piece of a section at once.
 export function setAllIslandsHidden(section, hidden) {
   const isl = computeIslands(section.geometry);
-  const attr = section.geometry.attributes.hide;
-  attr.array.fill(hidden ? 1 : 0);
-  attr.needsUpdate = true;
   section.hidden.clear();
+  section.hiddenFine?.clear();
   if (hidden) for (let i = 0; i < isl.count; i++) section.hidden.add(i);
+  refreshHidden(section);
 }
-export function setIslandHidden(section, island, hidden) {
-  const isl = computeIslands(section.geometry);
+export function setIslandHidden(section, island, hidden, fine = false) {
+  const set = fine ? (section.hiddenFine ??= new Set()) : section.hidden;
+  if (hidden) set.add(island); else set.delete(island);
+  refreshHidden(section);
+}
+// a vertex is hidden when its piece or its fine piece is
+function refreshHidden(section) {
   const attr = section.geometry.attributes.hide;
-  for (let i = 0; i < isl.vertIsland.length; i++) if (isl.vertIsland[i] === island) attr.array[i] = hidden ? 1 : 0;
+  const isl = computeIslands(section.geometry);
+  const fineSet = section.hiddenFine?.size ? section.hiddenFine : null;
+  const fine = fineSet ? computeIslands(section.geometry, true) : null;
+  for (let i = 0; i < isl.vertIsland.length; i++) attr.array[i] = section.hidden.has(isl.vertIsland[i]) || (fineSet && fineSet.has(fine.vertIsland[i])) ? 1 : 0;
   attr.needsUpdate = true;
-  if (hidden) section.hidden.add(island); else section.hidden.delete(island);
 }
