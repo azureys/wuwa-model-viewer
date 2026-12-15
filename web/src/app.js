@@ -1817,7 +1817,7 @@ addEventListener('resize', () => { if (avatar.active) avatar.frame(true); });
 
 // ---------------------------------------------------------------- photo mode
 const photo = { on: false, strip: 'bg', ratio: platform.store.get('photoRatio', '9:16'), timer: platform.store.get('photoTimer', 0) };
-const RATIOS = [['full', 'Full'], ['9:16', '9:16'], ['4:5', '4:5'], ['1:1', '1:1']];
+const RATIOS = [['full', 'Full'], ['9:16', '9:16'], ['4:5', '4:5'], ['1:1', '1:1'], ['4:3', '4:3'], ['3:2', '3:2'], ['16:9', '16:9']];
 const ratioValue = () => (photo.ratio === 'full' ? null : (([a, b]) => a / b)(photo.ratio.split(':').map(Number)));
 function layoutFrame() {
   const a = ratioValue(), W = innerWidth, H = innerHeight;
