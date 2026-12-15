@@ -1,7 +1,8 @@
 // Renderer, orbit camera, configurable multi-light rig, backgrounds, floor and screenshots.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { findBackground, createBackdrop, setThumbRenderer, DEFAULT_BACKGROUND } from './backgrounds.js';
+import { findBackground, createBackdrop, setThumbRenderer, DEFAULT_BACKGROUND, analyzeBackground } from './backgrounds.js';
+import { toonGlobals } from './toon.js';
 import { PostFX } from './postfx.js';
 
 export const LIGHT_TYPES = {
@@ -107,6 +108,7 @@ export class Viewer {
     this.focusRadius = 1;
     this.bg = DEFAULT_BACKGROUND;
     setThumbRenderer(this.renderer);
+    this.envMatch = 0; this.envAge = 0; this.env = null;
     this.backdrop = createBackdrop();
     this.scene.add(this.backdrop);
     this.floorMode = 'shadow';
@@ -139,6 +141,8 @@ export class Viewer {
     const dt = Math.min(this.clock.getDelta(), 0.1);
     if (this.tween) this.stepTween(dt);
     if (this.backdrop.visible) this.backdrop.tick(this.renderer, dt);
+    this.envAge += dt;
+    if (this.envAge > 1 && this.envMatch > 0 && this.env?.kind === 'shader') this.updateEnv(); // animated scenes change colour slowly
     for (const f of this.onBeforeRender) f(dt);
     this.controls.update();
     this.limitCamera();
@@ -315,6 +319,41 @@ export class Viewer {
   // ---------- background ----------
   // name: one of BACKGROUNDS in backgrounds.js
   setBackground(name) { this.bg = findBackground(name).name; this.applyBackground(); }
+  // ---------- light from the background ----------
+  // envMatch 0..1: how much the background colours the character (tint, shadow colour from sky and
+  // ground, brightness, and a rim from its brightest spot). 0 leaves the lights exactly as set.
+  setEnvMatch(k) { this.envMatch = k; this.updateEnv(); }
+  updateEnv() {
+    this.envAge = 0;
+    const g = toonGlobals, k = this.envMatch ?? 0;
+    const hue = (c) => { // the colour with its brightness taken out (luma 1), kept within a sane range
+      const l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+      if (l < 1e-4) return new THREE.Color(1, 1, 1);
+      const h = new THREE.Color(Math.min(2.2, Math.max(0.3, c.r / l)), Math.min(2.2, Math.max(0.3, c.g / l)), Math.min(2.2, Math.max(0.3, c.b / l)));
+      const l2 = 0.2126 * h.r + 0.7152 * h.g + 0.0722 * h.b;
+      h.multiplyScalar(1 / l2);
+      return h.setRGB(Math.pow(h.r, 0.6), Math.pow(h.g, 0.6), Math.pow(h.b, 0.6)); // softened: a cast, not a filter
+    };
+    const white = new THREE.Color(1, 1, 1);
+    let a = null;
+    if (k > 0 && !this.transparentBackground) { try { a = analyzeBackground(this.renderer, this.bg, this.backdrop.now()); } catch (e) { console.warn('background light', e); } }
+    this.env = a;
+    if (!a) {
+      g.uEnvTint.value.set(1, 1, 1); g.uEnvSky.value.set(1, 1, 1); g.uEnvGround.value.set(1, 1, 1);
+      g.uEnvLevel.value = 1; g.uEnvRim.value.set(0, 0, 0); g.uEnvRimDir.value.set(0, 0);
+      return;
+    }
+    g.uEnvTint.value.copy(white).lerp(hue(a.avg), 0.3 * k);
+    g.uEnvSky.value.copy(white).lerp(hue(a.top), 0.6 * k);
+    g.uEnvGround.value.copy(white).lerp(hue(a.bottom), 0.6 * k);
+    const sm = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+    // dark scenes dim the character a little, bright ones lift it; plain colours keep the level
+    g.uEnvLevel.value = a.kind !== 'color' ? 1 + k * (0.8 + 0.25 * sm(0.03, 0.45, a.display) - 1) : 1;
+    const spot = a.spot, st = spot?.strength ?? 0;
+    const rimCol = hue(a.center).lerp(spot ? hue(spot.color) : white, st);
+    g.uEnvRim.value.copy(rimCol).multiplyScalar(k * (a.kind !== 'color' ? (0.1 + 0.4 * st) * (0.45 + 0.55 * sm(0.02, 0.35, a.display)) : 0.08 * a.display));
+    if (spot && st > 0.3 && Math.hypot(spot.x, spot.y) > 0.05) g.uEnvRimDir.value.set(spot.x, spot.y).normalize(); else g.uEnvRimDir.value.set(0, 0);
+  }
   get transparentBackground() { return this.bg === 'Transparent'; }
   applyBackground() {
     const bg = findBackground(this.bg);
@@ -324,6 +363,7 @@ export class Viewer {
     this.renderer.setClearColor(0x000000, clear ? 0 : 1);
     document.body.style.background = clear ? 'repeating-conic-gradient(#2a2f3d 0% 25%, #1b1f2a 0% 50%) 0 0 / 24px 24px' : '';
     if (bg.kind === 'color') this.scene.background = new THREE.Color(bg.color);
+    this.updateEnv();
   }
 
   // ---------- floor ----------

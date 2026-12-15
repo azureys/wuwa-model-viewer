@@ -6,12 +6,13 @@ import { loadAnim, buildClip, sampleCurve, describeAnims, ribbonFor, ribbonTrack
 import { toonGlobals } from './toon.js';
 import { setGameShading, updateGameShading } from './gameshade.js';
 import { POSE_PRESETS, applyPosePreset } from './posepresets.js';
-import { PoseTool, SpringBones, BODY_PARTS, FINGER_PARTS } from './pose.js';
+import { PoseTool, SpringBones, BODY_PARTS, FINGER_PARTS, WIND_DEFAULTS } from './pose.js';
 import * as platform from './platform.js';
 import { initMusic } from './music.js';
 import { fetchRoster, fetchExtraRoster, isExtraId, extraBase, fetchCharacter, addExtraModels, downloadCharacter, downloadWeapon } from './encore.js';
 import { icon, hydrateIcons } from './icons.js';
-import { BACKGROUNDS, DEFAULT_BACKGROUND, backgroundThumb } from './backgrounds.js';
+import { BACKGROUNDS, DEFAULT_BACKGROUND, backgroundThumb, findBackground, addImageBackground, removeImageBackground } from './backgrounds.js';
+import { loadUserBackgrounds, addUserBackground, deleteUserBackground } from './userbgs.js';
 import { Avatar } from './avatar.js';
 import { FaceExpression, PRESETS } from './expressions.js';
 import { FX_DEFAULTS, FILTERS } from './postfx.js';
@@ -32,6 +33,19 @@ new ResizeObserver(() => updateInset()).observe($('#sheet'));
 // ---------------------------------------------------------------- state
 const viewer = new Viewer($('#view'));
 if (new URLSearchParams(location.search).has('dev')) window.__viewer = viewer; // for tools/ browser tests
+// Desktop browsers (mouse, wide window; never iPhone / iPad / the Android app) get a docked layout: rail on the
+// left, inspector on the right, the 3D view in between (styles.css, "desktop browsers").
+const desktopMQ = matchMedia('(hover: hover) and (pointer: fine) and (min-width: 900px) and (min-height: 540px)');
+const isDesktop = () => document.body.classList.contains('desktop');
+function applyDesktop() {
+  document.body.classList.toggle('desktop', !platform.isIOS && !platform.isAndroid && desktopMQ.matches);
+  document.querySelectorAll('#tabs button').forEach((b, i) => { b.title = isDesktop() ? `${b.textContent.trim()} (${i + 1})` : ''; });
+  updateInset();
+}
+desktopMQ.addEventListener?.('change', applyDesktop);
+applyDesktop();
+// the view's size follows the panels on desktop
+{ let raf = 0; new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => viewer.resize()); }).observe(viewer.canvas); }
 // ---- the cast: every character in the scene is an "actor" with its own model, animation and edits.
 // One of them is the active one: the panels, the player bar, the weapon picker and the pose tool all
 // work on it. S reads and writes the active actor's fields, so panel code can keep saying S.rig, S.animPath…
@@ -67,6 +81,31 @@ const pose = new PoseTool(viewer, (why) => { if (why === 'select' && S.tab === '
 // physics settings are shared by everyone; each actor runs its own simulation with them
 const springs = new SpringBones();
 const SPRING_DEFAULTS = { enabled: springs.enabled, stiffness: springs.stiffness, gravity: springs.gravity, damping: springs.damping };
+// wind: one for the whole scene. `from` (degrees: 0 front, 90 her left, 180 behind, 270 her right) and
+// `elev` (+ from above, − from below) are relative to the active character when they were set; `dir` is
+// the resulting world direction the air moves in, so the wind stays put when a character turns.
+const WIND_UI_DEFAULTS = { from: 0, elev: 0 };
+const wind = Object.assign({ ...WIND_DEFAULTS, ...WIND_UI_DEFAULTS }, platform.store.get('wind', {}), { on: false });
+const saveWind = () => platform.store.set('wind', { ...wind, on: false });
+function facingOf(a) {
+  const r = a?.rig, up = new THREE.Vector3(0, 1, 0);
+  const L = r?.findBone('Bip001LThigh'), R = r?.findBone('Bip001RThigh');
+  if (L && R) {
+    const right = R.getWorldPosition(new THREE.Vector3()).sub(L.getWorldPosition(new THREE.Vector3()));
+    right.y = 0;
+    if (right.lengthSq() > 1e-8) return new THREE.Vector3().crossVectors(up, right.normalize()).normalize();
+  }
+  const f = viewer.camera.position.clone().sub(viewer.controls.target); f.y = 0; // no character: towards the camera
+  return f.lengthSq() > 1e-8 ? f.normalize() : new THREE.Vector3(0, 0, 1);
+}
+function aimWind() {
+  const F = facingOf(active), Lft = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), F);
+  const th = THREE.MathUtils.degToRad(wind.from), el = THREE.MathUtils.degToRad(wind.elev);
+  const src = F.multiplyScalar(Math.cos(th)).addScaledVector(Lft, Math.sin(th)).multiplyScalar(Math.cos(el));
+  src.y = Math.sin(el);
+  wind.dir = src.negate().normalize().toArray();
+  saveWind();
+}
 viewer.headPosition = () => S.rig?.findBone('Bip001Head')?.getWorldPosition(new THREE.Vector3()) ?? null;
 
 // lights / background / look restored from the last session
@@ -76,6 +115,31 @@ viewer.setLights(platform.store.get('lights', null)?.map((l) => newLight(l.type,
   viewer.setBackground(typeof saved === 'string' ? saved : DEFAULT_BACKGROUND);
 }
 function pickBackground(name) { viewer.setBackground(name); platform.store.set('bg', viewer.bg); }
+viewer.setEnvMatch(platform.store.get('envMatch', 0.5));
+// pictures added as backgrounds load in the background; the saved choice may be one of them
+loadUserBackgrounds().then((list) => {
+  for (const b of list) addImageBackground(b);
+  const saved = platform.store.get('bg', DEFAULT_BACKGROUND);
+  if (list.some((b) => b.name === saved)) viewer.setBackground(saved);
+  if (S.tab === 'scene') renderTab();
+}).catch((e) => console.warn('background images', e));
+async function addImage() {
+  const f = await platform.pickFile('image/*'); if (!f) return;
+  try {
+    status('Adding the picture…');
+    const b = await addUserBackground(f, BACKGROUNDS.map((x) => x.name));
+    addImageBackground(b); pickBackground(b.name);
+    toast(`${b.name} added as a background`);
+  } catch (e) { console.error(e); toast('Could not open that picture'); } finally { status(null); }
+  renderTab();
+}
+async function removeImage(bg) {
+  if (!confirm(`Remove the background "${bg.name}" from this device?`)) return;
+  try { await deleteUserBackground(bg.id); } catch (e) { console.warn(e); }
+  removeImageBackground(bg.id);
+  if (viewer.bg === bg.name) pickBackground(DEFAULT_BACKGROUND);
+  renderTab();
+}
 viewer.setFloor(platform.store.get('floor', 'shadow'));
 const LOOK_DEFAULTS = { outline: 1, outlineOn: true, rim: 0.6, soft: 1, selfShadow: false, spec: 1, sat: 1, exposure: 1, game: false, renderScale: Math.min(devicePixelRatio, platform.isMobile ? 1.75 : 2), texSize: platform.isMobile ? 1024 : 2048, solid: false };
 const look = Object.assign({ ...LOOK_DEFAULTS }, platform.store.get('look', {}));
@@ -591,7 +655,7 @@ function applyMorphs(a = cur(), dt = 0) {
 // every character runs its own animation, expressions and physics, all with the shared physics settings
 function stepSprings(a, dt) {
   const s = a.springs;
-  s.enabled = springs.enabled; s.stiffness = springs.stiffness; s.gravity = springs.gravity; s.damping = springs.damping;
+  s.enabled = springs.enabled; s.stiffness = springs.stiffness; s.gravity = springs.gravity; s.damping = springs.damping; s.wind = wind;
   s.update(dt);
 }
 // game shading follows the main light and each head (gameshade.js); no-op while it is off
@@ -799,7 +863,7 @@ document.querySelectorAll('#grip .sz button').forEach((b) => b.addEventListener(
 // While a slider is held, hide the rest of the panel so the change is visible on the model.
 document.addEventListener('pointerdown', (e) => {
   const r = e.target.closest?.('#sheetBody input[type=range]');
-  if (!r) return;
+  if (!r || isDesktop()) return;
   const row = r.closest('.row') ?? r.parentElement;
   row.classList.add('live-row');
   document.body.classList.add('live');
@@ -826,6 +890,7 @@ function renderTab() {
   document.body.classList.toggle('sheet-open', !!S.tab);
   if (!S.tab) { sheet.hidden = true; return; }
   sheet.hidden = false;
+  $('#sheetTitle').textContent = document.querySelector(`#tabs button[data-tab=${S.tab}] b`)?.textContent ?? '';
   const scroll = body.scrollTop;
   body.replaceChildren();
   if (PER_CHARACTER_TABS.includes(S.tab)) body.append(editingHeader() ?? '');
@@ -969,6 +1034,60 @@ function renderPoseTab(body) {
   body.append(slider('Gravity', { min: 0, max: 1.5, value: springs.gravity, onInput: (v) => (springs.gravity = v) }));
   body.append(slider('Damping', { min: 0.02, max: 0.6, value: springs.damping, onInput: (v) => (springs.damping = v) }));
   body.append(resetBtn('Reset physics', () => { Object.assign(springs, SPRING_DEFAULTS); for (const a of actors) a.springs.reset(); renderTab(); }));
+  renderWind(body);
+}
+function renderWind(body) {
+  body.append(h('h3', {}, 'Wind'));
+  body.append(toggle('Wind', wind.on, (v) => {
+    wind.on = v;
+    if (v) { aimWind(); if (!springs.enabled) { springs.enabled = true; for (const a of actors) a.springs.reset(); toast('Hair and clothes physics turned on'); } }
+    renderTab();
+  }));
+  const set = (k, v) => { wind[k] = v; aimWind(); };
+  const wrap = h('div', { class: 'wind' + (wind.on ? '' : ' off') });
+  // top view: the character in the middle facing you; drag the dot to say where the wind comes from
+  const NS = 'http://www.w3.org/2000/svg', R = 40;
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '-64 -64 128 128'); svg.setAttribute('class', 'wind-dial');
+  const el = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); svg.append(e); return e; };
+  el('circle', { r: R, class: 'ring' });
+  el('circle', { r: 9, class: 'me' });
+  el('path', { d: 'M -5 6 L 0 13 L 5 6 Z', class: 'me' });
+  for (const [t, x, y] of [['Front', 0, 60], ['Back', 0, -53], ['L', 54, 3.5], ['R', -54, 3.5]]) { const tx = el('text', { x, y, class: 'lbl' }); tx.textContent = t; }
+  const arrow = el('line', { class: 'arrow', 'marker-end': 'url(#windHead)' });
+  const defs = document.createElementNS(NS, 'defs');
+  defs.innerHTML = '<marker id="windHead" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" class="arrowhead"/></marker>';
+  svg.prepend(defs);
+  const knob = el('circle', { r: 7, class: 'knob' });
+  const draw = () => {
+    const t = THREE.MathUtils.degToRad(wind.from), x = Math.sin(t) * R, y = Math.cos(t) * R;
+    knob.setAttribute('cx', x); knob.setAttribute('cy', y);
+    arrow.setAttribute('x1', x * 0.8); arrow.setAttribute('y1', y * 0.8); arrow.setAttribute('x2', x * 0.32); arrow.setAttribute('y2', y * 0.32);
+  };
+  draw();
+  const fromPointer = (e) => {
+    const r = svg.getBoundingClientRect(), x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2;
+    wind.from = (Math.round(THREE.MathUtils.radToDeg(Math.atan2(x, y)) / 5) * 5 + 360) % 360;
+    draw(); aimWind(); readout.textContent = windLabel();
+  };
+  svg.addEventListener('pointerdown', (e) => { svg.setPointerCapture(e.pointerId); fromPointer(e); });
+  svg.addEventListener('pointermove', (e) => { if (svg.hasPointerCapture(e.pointerId)) fromPointer(e); });
+  const windLabel = () => {
+    const a = wind.from, names = [[0, 'In front of her'], [45, 'Front left'], [90, 'Her left'], [135, 'Back left'], [180, 'Behind her'], [225, 'Back right'], [270, 'Her right'], [315, 'Front right'], [360, 'In front of her']];
+    return 'From: ' + names.reduce((b, n) => (Math.abs(n[0] - a) < Math.abs(b[0] - a) ? n : b))[1] + (wind.elev > 10 ? ', above' : wind.elev < -10 ? ', below' : '');
+  };
+  const readout = h('div', { class: 'sub' }, windLabel());
+  const quick = h('div', { class: 'chips' }, [[0, 'Front'], [180, 'Back'], [90, 'Left'], [270, 'Right']].map(([v, l]) =>
+    h('button', { class: 'chip small', onclick: () => { wind.from = v; draw(); aimWind(); readout.textContent = windLabel(); } }, l)));
+  wrap.append(h('div', { class: 'wind-top' }, svg, h('div', { class: 'wind-side' }, readout, quick)));
+  wrap.append(slider('Up / down', { min: -60, max: 60, step: 5, value: wind.elev, fmt: (v) => (+v > 0 ? `${+v}° ↓` : +v < 0 ? `${-v}° ↑` : 'level'), onInput: (v) => { set('elev', v); readout.textContent = windLabel(); } }));
+  wrap.append(slider('Strength', { min: 0, max: 2, value: wind.strength, onInput: (v) => set('strength', v) }));
+  wrap.append(slider('Gusts', { min: 0, max: 1, value: wind.gusts, onInput: (v) => set('gusts', v) }));
+  wrap.append(slider('Flutter', { min: 0, max: 1, value: wind.flutter, onInput: (v) => set('flutter', v) }));
+  wrap.append(slider('Changing direction', { min: 0, max: 1, value: wind.swirl, onInput: (v) => set('swirl', v) }));
+  body.append(wrap);
+  body.append(h('p', { class: 'hint' }, 'The direction is relative to the character you are editing when you set it; after that the wind stays put while she turns. "Changing direction" at the top lets it come from anywhere. Moves hair, skirts and ribbons (the parts the physics moves).'));
+  body.append(resetBtn('Reset wind', () => { Object.assign(wind, WIND_DEFAULTS, WIND_UI_DEFAULTS, { on: wind.on }); aimWind(); renderTab(); }));
 }
 function savedPoses() {
   const key = 'poses.' + S.modelId;
@@ -1118,6 +1237,13 @@ function renderLightsTab(body) {
 function renderSceneTab(body) {
   body.append(h('h3', {}, 'Background'));
   body.append(dropdown(BACKGROUNDS.map(({ name }) => ({ value: name, label: name, swatch: swatch(name) })), viewer.bg, (name) => { pickBackground(name); renderTab(); }));
+  const curBg = findBackground(viewer.bg);
+  body.append(h('div', { class: 'grid2', style: { marginTop: '8px' } },
+    h('button', { class: 'btn', onclick: addImage }, icon('plus'), 'Add picture…'),
+    curBg.kind === 'image' ? h('button', { class: 'btn danger', onclick: () => removeImage(curBg) }, icon('trash'), 'Remove picture') : null));
+  body.append(h('p', { class: 'hint' }, 'For real game scenery: in the game\'s photo mode hide the character, take the screenshot and add it here. Set the camera at about the same height and angle as the picture.'));
+  body.append(slider('Background light', { min: 0, max: 1, value: viewer.envMatch, fmt: (v) => `${Math.round(v * 100)}%`, onInput: (v) => { viewer.setEnvMatch(v); platform.store.set('envMatch', v); } }));
+  body.append(h('p', { class: 'hint' }, 'The background colours the character: its tint, the colour of the shadows (sky above, ground below), how bright she looks, and a rim of light from its brightest spot (the moon, a lantern…). Works with game shading too. 0% leaves your lights exactly as set.'));
   body.append(h('h3', {}, 'Floor'));
   body.append(chips([['shadow', 'Shadow only'], ['disc', 'Platform'], ['grid', 'Grid'], ['none', 'None']], viewer.floorMode, (v) => { viewer.setFloor(v); platform.store.set('floor', v); renderTab(); }));
   if (viewer.floorMode === 'disc') body.append(h('div', { class: 'row' }, h('label', {}, 'Platform color'), h('input', { type: 'color', value: viewer.floorColor, oninput: (e) => viewer.setFloor('disc', e.target.value) })));
@@ -1757,6 +1883,20 @@ if (platform.isIOS && !platform.isStandalone) {
 document.addEventListener('visibilitychange', () => { if (S.modelId) platform.store.set('lastModel', S.modelId); });
 initMusic();
 window.__dbg = { S, actors, setActive, openModel, removeActor, arrangeRow, viewer, viewInAR, captureForAR, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
+$('#btnSheetClose').onclick = () => { S.tab = null; renderTab(); };
+// keyboard (desktop): Space play / pause, 1–7 panels, Esc close, H hide interface, F reset camera, P photo mode
+addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat && e.key !== ' ') return;
+  if (e.target.closest?.('input:not([type=range]):not([type=checkbox]), select, textarea, [contenteditable]')) return;
+  if (e.key === 'Escape') { if (window.__wuwaBack()) e.preventDefault(); return; }
+  if (!$('#library').hidden || !$('#store').hidden || avatar.active) return;
+  const k = e.key.toLowerCase();
+  if (e.key === ' ') { if (!$('#player').hidden && !photo.on) { e.preventDefault(); document.activeElement?.blur?.(); $('#btnPlay').click(); } return; }
+  if (/^[1-7]$/.test(k) && !photo.on) { document.querySelectorAll('#tabs button')[+k - 1]?.click(); return; }
+  if (k === 'h' && !photo.on) $('#btnHideUi').click();
+  else if (k === 'f') $('#btnResetView').click();
+  else if (k === 'p' && !photo.on) enterPhoto();
+});
 // Android back button: close the open layer first
 window.__wuwaBack = () => {
   if (popover.close) { popover.close(); return true; }

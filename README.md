@@ -10,11 +10,12 @@ import a `.zip` you downloaded yourself.
 - The package's animations (menu, gestures, combat) with ribbons and facial expressions.
 - Weapon picker in the top bar: the chosen weapon appears in every animation that uses one; animation props appear with their animation.
 - Pose tool: per-bone rotation, hand/foot IK, undo, mirror, export/import/save poses, and ready-made poses (standing, hands on hips, sitting on a chair or on the floor, crouching, lying down) built from limb directions so they fit every character (`web/src/posepresets.js`).
-- Simple physics for hair, skirts and ribbons.
+- Simple physics for hair, skirts and ribbons, and wind (Pose tab): any direction around and above or below the character, strength, gusts, flutter, and a direction that wanders all around.
 - Clothes: hide material sections, "scissors mode" to hide loose pieces by tapping them, piece list.
 - Face: every morph target, with search.
 - Lights: as many as you want (directional, point, spot, hemisphere, ambient), color, intensity, position, shadows, presets.
-- Scene: 11 animated backgrounds (Studio, Nebula, Galaxy, Sakura, Aurora, Moonlit sea, Lanterns, Fireflies, Rainy night, Snowfall, Deep sea) drawn by light shaders at reduced resolution and 30 fps, plus Black, White and Transparent; floor; PNG screenshots (also transparent).
+- Scene: 11 animated backgrounds (Studio, Nebula, Galaxy, Sakura, Aurora, Moonlit sea, Lanterns, Fireflies, Rainy night, Snowfall, Deep sea) drawn by light shaders at reduced resolution and 30 fps, plus Black, White and Transparent, and your own pictures ("Add picture…", for example screenshots from the game's photo mode, kept on the device by `web/src/userbgs.js`); background light: the background tints the character, colours its shadows (sky above, ground below), sets how bright she looks and adds a rim from its brightest spot (also with game shading); floor; PNG screenshots (also transparent).
+- Desktop browsers (mouse and a wide window) get their own layout: navigation rail, docked inspector panel, the 3D view between them, and keyboard shortcuts (Space play/pause, 1–7 panels, Esc close, H hide interface, F reset camera, P photo mode).
 - AR, "View in your room" (cube button): records one loop of what is playing (animation, physics, expression, outfit, hidden pieces, weapons, every character in the scene) as a skinned animated model with toon outlines and places it in the room through the camera, at real size. Android: the app's own ARCore screen (`ArActivity`, SceneView) gets a .glb; tap the floor to place, drag to move, pinch to resize, twist to turn. iPhone: a .usdz opened in AR Quick Look (or the share sheet / Files when Quick Look can't open from the home-screen app). `web/src/ar.js` does the baking.
 - Background music: the character select theme (`web/audio/bgm.mp3`), looped seamlessly with Web Audio.
 

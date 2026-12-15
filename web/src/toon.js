@@ -29,6 +29,15 @@ export const toonGlobals = {
   uMainLightV: { value: new THREE.Vector3(0, 0, 1) },   // main light, view space, towards the light
   uMainLightCol: { value: new THREE.Color(1, 1, 1) },
   uGameShadowColor: { value: new THREE.Color(0.4854, 0.4904, 0.5) },
+  // Light from the background (viewer.js, analyzeBackground): a colour cast, the shadow colour from the sky
+  // above and the ground below, a brightness level, and a rim of light from what is behind the character
+  // (uEnvRimDir: the side of the screen it comes from, zero = all around). All neutral by default.
+  uEnvTint: { value: new THREE.Color(1, 1, 1) },
+  uEnvSky: { value: new THREE.Color(1, 1, 1) },
+  uEnvGround: { value: new THREE.Color(1, 1, 1) },
+  uEnvLevel: { value: 1 },
+  uEnvRim: { value: new THREE.Color(0, 0, 0) },
+  uEnvRimDir: { value: new THREE.Vector2(0, 0) },
 };
 
 const vertexCommon = /* glsl */`
@@ -117,6 +126,12 @@ uniform float uGame;
 uniform vec3 uMainLightV;
 uniform vec3 uMainLightCol;
 uniform vec3 uGameShadowColor;
+uniform vec3 uEnvTint;
+uniform vec3 uEnvSky;
+uniform vec3 uEnvGround;
+uniform float uEnvLevel;
+uniform vec3 uEnvRim;
+uniform vec2 uEnvRimDir;
 uniform sampler2D uIdMap;
 uniform sampler2D uHmMap;
 uniform sampler2D uFtmMap;
@@ -193,7 +208,8 @@ void main() {
   float fres = pow(1.0 - ndv, 4.0);
 
   vec3 tint = uShadowTint;
-  vec3 lightSum = ambientLightColor * tint;
+  vec3 envShade = mix(uEnvGround, uEnvSky, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+  vec3 lightSum = ambientLightColor * tint * envShade;
   vec3 spec = vec3(0.0);
   vec3 rim = vec3(0.0);
   vec4 mask = uHasMask > 0.5 ? texture2D(maskMap, vUv) : vec4(0.0);
@@ -274,7 +290,7 @@ void main() {
     float fs = clamp(clamp(1.0 - litF, 0.0, 1.0) - 0.01, 0.0, 1.0);
     float s = clamp(fs + clamp(clamp(1.0 - sdf.b, 0.0, 1.0) - 0.5, 0.0, 1.0) * 0.5, 0.0, 1.0);
     vec3 rampC = gwRamp(litF - clamp(0.55 - sdf.b, 0.0, 1.0), 0.9);
-    vec3 sh = mix(rampC, uGameShadowColor * vec3(1.0, 0.7084, 0.686), 0.888);
+    vec3 sh = mix(rampC, uGameShadowColor * vec3(1.0, 0.7084, 0.686), 0.888) * envShade;
     vec3 hsv = gwRgb2Hsv(mix(vec3(1.0), sh, s));
     hsv.y *= 0.8; hsv.z *= 1.075;
     vec3 tone = mix(vec3(1.0), gwHsv2Rgb(hsv) * 0.75, s) + 0.1 * rampC;
@@ -297,7 +313,7 @@ void main() {
     float skin = gwSmooth(0.01, 0.4, idc.r);
     vec4 ftm = uHasFtm > 0.5 ? texture2D(uFtmMap, vUv) : vec4(1.0, 0.0, 0.5, 0.0);
     vec3 rampC = gwRamp((lit - 0.0314) * 0.5 * msk, mix((1.0 - ftm.g) * 0.5, 0.9, skin));
-    vec3 sh = mix(rampC, uGameShadowColor * mix(vec3(1.0), vec3(1.0, 0.7084, 0.686), skin), 0.888) * 0.75;
+    vec3 sh = mix(rampC, uGameShadowColor * mix(vec3(1.0), vec3(1.0, 0.7084, 0.686), skin), 0.888) * 0.75 * envShade;
     vec3 tone = mix(vec3(1.0), sh, s) + 0.1 * rampC;
     // hair: the HM map's highlight band, a little stronger facing the camera
     float hl = mix(0.5, 1.0, ndv) * hm.r * 0.63 * step(0.5, hm.b);
@@ -328,6 +344,12 @@ void main() {
     float r2 = uBlushRadius * uBlushRadius;
     float b = exp(-dot(p - uBlushL, p - uBlushL) / r2) + exp(-dot(p - uBlushR, p - uBlushR) / r2);
     color = mix(color, color * vec3(1.0, 0.62, 0.62) + vec3(0.06, 0.0, 0.012), clamp(b * uBlush, 0.0, 1.0) * 0.75);
+  }
+  if (uKind != 4) {
+    // light from the background: colour cast and level, and a rim from what is behind
+    color *= uEnvTint * uEnvLevel;
+    float rimW = dot(uEnvRimDir, uEnvRimDir) > 1e-4 ? smoothstep(-0.35, 0.75, dot(normalize(N.xy + 1e-5), normalize(uEnvRimDir))) : 1.0;
+    color += uEnvRim * pow(1.0 - ndv, 3.0) * rimW * mix(albedo, vec3(1.0), 0.5);
   }
   float luma = dot(color, vec3(0.299, 0.587, 0.114));
   color = mix(vec3(luma), color, uSaturation) * uExposure;
