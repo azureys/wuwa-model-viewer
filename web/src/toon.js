@@ -38,6 +38,8 @@ export const toonGlobals = {
   uEnvLevel: { value: 1 },
   uEnvRim: { value: new THREE.Color(0, 0, 0) },
   uEnvRimDir: { value: new THREE.Vector2(0, 0) },
+  // Tacet mark on the forehead (face materials that have one): 1 shown, 0 hidden
+  uMarkShow: { value: 1 },
 };
 
 const vertexCommon = /* glsl */`
@@ -132,6 +134,10 @@ uniform vec3 uEnvGround;
 uniform float uEnvLevel;
 uniform vec3 uEnvRim;
 uniform vec2 uEnvRimDir;
+uniform sampler2D uMarkMap;
+uniform float uHasMark;
+uniform vec4 uMarkXf;
+uniform float uMarkShow;
 uniform sampler2D uIdMap;
 uniform sampler2D uHmMap;
 uniform sampler2D uFtmMap;
@@ -196,6 +202,17 @@ void main() {
   }
   vec4 tex = texture2D(map, uvM);
   vec3 albedo = tex.rgb * uTint;
+  // Tacet mark: the game paints it over the face texture (UseXingHen). Its placement is in bottom-up UV
+  // space: scaled around the centre, then shifted. The texture's own colours are a mask; in the game the
+  // mark shows as a dark red scar, darker along its spine.
+  if (uHasMark > 0.5 && uMarkShow > 0.5) {
+    vec2 mu = (vec2(vUv.x, 1.0 - vUv.y) - 0.5) * uMarkXf.xy + 0.5 + uMarkXf.zw;
+    if (mu.x > 0.0 && mu.x < 1.0 && mu.y > 0.0 && mu.y < 1.0) {
+      vec4 mk = texture2D(uMarkMap, vec2(mu.x, 1.0 - mu.y));
+      float core = clamp(mk.b - mk.r * 0.5, 0.0, 1.0);
+      albedo = mix(albedo, mix(vec3(0.20, 0.018, 0.014), vec3(0.09, 0.008, 0.006), core), mk.a);
+    }
+  }
   float alpha = 1.0;
   if (uAlphaMode == 1) { if (tex.a < uAlphaCut) discard; }
   else if (uAlphaMode == 2) { alpha = clamp(tex.a * uOpacity, 0.0, 1.0); }
@@ -448,7 +465,7 @@ function classifyMaterial(name, mat) {
   return 0;
 }
 
-export function makeToonMaterial({ name, mat, map, maskMap, sectionId, flash = { value: 0 }, game = null, rigU = null }) {
+export function makeToonMaterial({ name, mat, map, maskMap, sectionId, flash = { value: 0 }, game = null, rigU = null, mark = null }) {
   const kind = classifyMaterial(name, mat);
   const scal = mat?.scalars ?? {};
   const cols = mat?.colors ?? {};
@@ -483,6 +500,9 @@ export function makeToonMaterial({ name, mat, map, maskMap, sectionId, flash = {
   for (const u of ['uIdMap', 'uHmMap', 'uFtmMap', 'uSdfMap', 'uRampMap', 'uEmMap']) uniforms[u] = { value: null };
   for (const u of ['uHasId', 'uHasHm', 'uHasFtm', 'uHasSdf', 'uHasRamp', 'uHasEm']) uniforms[u] = { value: 0 };
   Object.assign(uniforms, rigU ?? { uFaceFlip: { value: 0 }, uFaceRange: { value: 1 } });
+  uniforms.uMarkMap = { value: mark?.map ?? null };
+  uniforms.uHasMark = { value: mark ? 1 : 0 };
+  uniforms.uMarkXf = { value: new THREE.Vector4(...(mark?.xf ?? [1, 1, 0, 0])) };
   const m = new THREE.ShaderMaterial({
     name, uniforms, vertexShader: toonVertex, fragmentShader: toonFragment, lights: true,
     side: THREE.DoubleSide, transparent: alphaMode === 2, depthWrite: alphaMode !== 2,

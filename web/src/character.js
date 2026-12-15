@@ -102,12 +102,24 @@ async function loadMaterialSet(src, matRef, modelDir) {
     const guess = matRef.name.replace(/^MI_/, 'T_') + '_D.png';
     albedo = src.find(guess, modelDir);
   }
-  const [map, maskMap, olMap] = await Promise.all([
+  // Tacet mark (UseXingHen): the face material paints a decal from a shared texture (T_…XingStar…) over the
+  // face, placed by UVScale / UVposition. Only the face material of characters that have one sets it.
+  let markPath = null;
+  if (mat?.switches?.UseXingHen) {
+    for (const t of Object.values(mat.textures ?? {})) {
+      const p = t?.ObjectPath ? gamePath(t.ObjectPath) : '';
+      if (/XingStar|XingHen/i.test(p)) { markPath = src.find(p + '.png', modelDir); if (markPath) break; }
+    }
+  }
+  const [map, maskMap, olMap, markMap] = await Promise.all([
     albedo ? loadTexture(src, albedo, true) : null,
     maskPath ? loadTexture(src, maskPath, false) : null,
     olTexPath ? loadTexture(src, olTexPath, true) : null,
+    markPath ? loadTexture(src, markPath, true) : null,
   ]);
-  return { mat, ol, map: map ?? WHITE, maskMap, olMap, game: { src, paths: gameTexturePaths(src, mat, modelDir) } };
+  const sc = mat?.scalars ?? {};
+  const mark = markMap ? { map: markMap, xf: [sc.UVScaleX ?? 1, sc.UVScaleY ?? 1, sc.UVpositionX ?? 0, sc.UVpositionY ?? 0] } : null;
+  return { mat, ol, map: map ?? WHITE, maskMap, olMap, mark, game: { src, paths: gameTexturePaths(src, mat, modelDir) } };
 }
 
 // Game shading (gameshade.js): the extra maps the game's toon shader reads, found by file-name suffix
@@ -385,7 +397,8 @@ export class Rig {
     for (const s of sections) {
       const ms = mats[s.matIndex];
       const sectionId = sectionSeq++;
-      const material = makeToonMaterial({ name: s.matRef.name, mat: ms.mat, map: ms.map, maskMap: ms.maskMap, sectionId, flash: this.flash, game: ms.game, rigU: this.gameU });
+      const material = makeToonMaterial({ name: s.matRef.name, mat: ms.mat, map: ms.map, maskMap: ms.maskMap, sectionId, flash: this.flash, game: ms.game, rigU: this.gameU, mark: ms.mark });
+      if (ms.mark) this.hasMark = true;
       const mesh = new THREE.SkinnedMesh(s.geometry, material);
       mesh.name = s.matRef.name;
       mesh.frustumCulled = false;
