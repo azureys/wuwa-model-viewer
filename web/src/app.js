@@ -157,7 +157,8 @@ function applyLook() {
 applyLook();
 viewer.setRenderScale(look.renderScale);
 // photo effects (bloom, depth of field, filters…), all off by default
-const fx = Object.assign({ ...FX_DEFAULTS }, platform.store.get('fx', {}));
+// soften edges starts a little on for computers; phones keep the direct (faster) path until it is turned on
+const fx = Object.assign({ ...FX_DEFAULTS, smooth: platform.isMobile ? 0 : 0.35 }, platform.store.get('fx', {}));
 if (!FILTERS[fx.filter]) fx.filter = 'None';
 function applyFx() { viewer.fx.set(fx); platform.store.set('fx', fx); }
 applyFx();
@@ -1393,6 +1394,8 @@ function renderLookTab(body) {
   body.append(slider('Saturation', { min: 0, max: 2, value: look.sat, onInput: (v) => { look.sat = v; applyLook(); } }));
   renderEffects(body);
   body.append(h('h3', {}, 'Performance'));
+  body.append(slider('Soften edges', { min: 0, max: 1, value: fx.smooth, fmt: (v) => (+v ? `${Math.round(v * 100)}%` : 'off'), onInput: (v) => { fx.smooth = v; applyFx(); } }));
+  body.append(h('p', { class: 'hint' }, 'Smooths jagged edges (see-through hair, thin outlines, the character seen from far away) without blurring the textures. For the cleanest result raise the render scale instead (heavier).'));
   body.append(slider('Render scale', { min: 0.5, max: 3, step: 0.25, value: look.renderScale, onInput: (v) => { look.renderScale = v; viewer.setRenderScale(v); applyLook(); }, fmt: (v) => `${(+v).toFixed(2)}×` }));
   body.append(h('div', { class: 'row' }, h('label', {}, 'Texture quality'), h('select', { class: 'full', style: { flex: '1' }, onchange: (e) => { look.texSize = +e.target.value; applyLook(); toast('Applies next time you open the model'); } },
     [[512, 'Low (512)'], [1024, 'Medium (1024)'], [2048, 'High (2048)'], [4096, 'Maximum']].map(([v, l]) => h('option', { value: String(v), selected: v === look.texSize }, l)))));

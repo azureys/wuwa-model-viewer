@@ -7,7 +7,8 @@
 //   bloom:  bright parts → ½ res → mip chain down (¼ … 1/32) → back up with a tent filter
 //   DoF:    ½-res "scatter as gather" bokeh blur that never lets the background smear over a
 //           sharp (nearer) character, then mixed with the full-res sharp image by circle of confusion
-//   final:  DoF mix + bloom + chromatic aberration → sRGB → colour filter, contrast, warmth → vignette, grain
+//   final:  [soften edges: FXAA] → DoF mix + bloom + chromatic aberration → sRGB → colour filter, contrast,
+//           warmth → vignette, grain
 import * as THREE from 'three';
 
 export const FX_DEFAULTS = {
@@ -15,6 +16,7 @@ export const FX_DEFAULTS = {
   dof: false, dofBlur: 0.5, dofRange: 0.15,
   filter: 'None', filterAmount: 1, contrast: 1, warmth: 0,
   vignette: 0, aberration: 0, grain: 0,
+  smooth: 0, // soften edges (FXAA), 0..1
 };
 
 // Colour filters, applied in display (sRGB) space after everything else.
@@ -139,11 +141,39 @@ uniform float uAberration;
 uniform float uFilterAmount, uContrast, uWarmth, uSat, uFade, uSplit;
 uniform vec3 uLift, uGain;
 uniform float uVignette, uGrain, uTime;
+uniform float uSmooth;
 ${DEPTH_COMMON}
 varying vec2 vUv;
 
+#ifdef USE_SMOOTH
+// Soften edges: FXAA. Finds edges by the contrast of the 4 diagonal neighbours and blurs only along them,
+// so jagged edges of see-through hair, thin outlines and far-away silhouettes get smooth while flat areas
+// and texture detail stay as they are. uSmooth blends it in (0 = off, 1 = full FXAA).
+float fxLuma(vec4 c) { return sqrt(max(dot(c.rgb, vec3(0.299, 0.587, 0.114)), 0.0)) + c.a * 0.25; }
+vec4 softened(vec2 uv) {
+  vec2 px = 1.0 / uRes;
+  vec4 cM = texture2D(tColor, uv);
+  float lM = fxLuma(cM);
+  float lNW = fxLuma(texture2D(tColor, uv + vec2(-1.0, -1.0) * px)), lNE = fxLuma(texture2D(tColor, uv + vec2(1.0, -1.0) * px));
+  float lSW = fxLuma(texture2D(tColor, uv + vec2(-1.0, 1.0) * px)), lSE = fxLuma(texture2D(tColor, uv + vec2(1.0, 1.0) * px));
+  float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE))), lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+  if (lMax - lMin < max(0.04, lMax * 0.15)) return cM; // no edge here
+  vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+  float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
+  dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -8.0, 8.0) * px;
+  vec4 a = 0.5 * (texture2D(tColor, uv + dir * (1.0 / 3.0 - 0.5)) + texture2D(tColor, uv + dir * (2.0 / 3.0 - 0.5)));
+  vec4 b = a * 0.5 + 0.25 * (texture2D(tColor, uv - dir * 0.5) + texture2D(tColor, uv + dir * 0.5));
+  float lB = fxLuma(b);
+  return mix(cM, (lB < lMin || lB > lMax) ? a : b, uSmooth);
+}
+#endif
+
 vec4 sceneAt(vec2 uv) {
+#ifdef USE_SMOOTH
+  vec4 c = softened(uv);
+#else
   vec4 c = texture2D(tColor, uv);
+#endif
 #ifdef USE_DOF
   float k = smoothstep(0.02, 0.12, coc(viewZ(uv)));
   c = mix(c, texture2D(tBlur, uv), k);
@@ -230,7 +260,7 @@ export class PostFX {
       uBloomStrength: { value: 0.6 }, uAberration: { value: 0 },
       uFilterAmount: { value: 1 }, uContrast: { value: 1 }, uWarmth: { value: 0 }, uSat: { value: 1 }, uFade: { value: 0 }, uSplit: { value: 0 },
       uLift: { value: new THREE.Vector3() }, uGain: { value: new THREE.Vector3(1, 1, 1) },
-      uVignette: { value: 0 }, uGrain: { value: 0 }, uTime: { value: 0 },
+      uVignette: { value: 0 }, uGrain: { value: 0 }, uTime: { value: 0 }, uSmooth: { value: 0 },
       ...depthU(),
     });
     // the DoF pass and the final mix share the depth settings
@@ -246,7 +276,7 @@ export class PostFX {
   // true when at least one effect changes the image
   get active() {
     const s = this.settings;
-    return s.bloom || s.dof || this.grading || s.vignette > 0 || s.aberration > 0 || s.grain > 0;
+    return s.bloom || s.dof || this.grading || s.vignette > 0 || s.aberration > 0 || s.grain > 0 || s.smooth > 0;
   }
 
   ensureTargets(w, h) {
@@ -290,6 +320,7 @@ export class PostFX {
     if (s.vignette > 0) d.USE_VIGNETTE = '';
     if (s.aberration > 0) d.USE_ABERRATION = '';
     if (s.grain > 0) d.USE_GRAIN = '';
+    if (s.smooth > 0) d.USE_SMOOTH = '';
     const key = Object.keys(d).join();
     if (key !== this.defineKey) { this.defineKey = key; this.final.defines = d; this.final.needsUpdate = true; }
   }
@@ -367,6 +398,7 @@ export class PostFX {
     u.uGain.value.fromArray(fl.gain ?? [1, 1, 1]);
     u.uVignette.value = s.vignette;
     u.uGrain.value = s.grain;
+    u.uSmooth.value = Math.min(1, s.smooth);
     u.uTime.value = this.time;
     this.pass(this.final, null);
   }
