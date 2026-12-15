@@ -2,6 +2,8 @@
 //   shader: animated, a small fragment shader drawn behind the model (every scene except the plain ones)
 //   color:  a plain colour
 //   none:   transparent (the page shows a checkerboard, screenshots keep the alpha)
+//   image:  a picture the user added (userbgs.js), e.g. a screenshot from the game's photo mode, shown
+//           filling the screen (cropped, never stretched)
 //
 // Animated scenes are cheap on phones: the shader is rendered into a low-resolution target (longest side at
 // most BG_MAX_SIZE px) at most BG_FPS times a second, and that image is stretched over the screen behind the
@@ -473,6 +475,7 @@ export const BACKGROUNDS = [
   shader('Rainy night', 'rain'),
   shader('Snowfall', 'snow'),
   shader('Deep sea', 'deepsea'),
+  // user images are inserted here (addImageBackground)
   { name: 'Black', kind: 'color', color: '#000000' },
   { name: 'White', kind: 'color', color: '#ffffff' },
   { name: 'Transparent', kind: 'none', thumb: 'repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 0 / 10px 10px' },
@@ -481,6 +484,23 @@ export const DEFAULT_BACKGROUND = 'Studio';
 // names saved by older versions
 const RENAMED = { 'Starry night': 'Galaxy', 'Dusk': 'Lanterns' };
 export const findBackground = (name) => BACKGROUNDS.find((b) => b.name === (RENAMED[name] ?? name)) ?? BACKGROUNDS[0];
+
+// A picture as a background: { id, name, thumb (data URL), image (an ImageBitmap / HTMLImageElement / canvas) }.
+export function addImageBackground(b) {
+  removeImageBackground(b.id);
+  const at = BACKGROUNDS.findIndex((x) => x.kind === 'color');
+  const tex = new THREE.Texture(b.image);
+  tex.colorSpace = THREE.NoColorSpace; // shown as stored, like the animated scenes
+  tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  const bg = { name: b.name, kind: 'image', id: b.id, image: b.image, texture: tex, thumb: `url(${b.thumb}) center / cover` };
+  BACKGROUNDS.splice(at < 0 ? BACKGROUNDS.length : at, 0, bg);
+  return bg;
+}
+export function removeImageBackground(id) {
+  const i = BACKGROUNDS.findIndex((x) => x.kind === 'image' && x.id === id);
+  if (i >= 0) { BACKGROUNDS[i].texture?.dispose(); BACKGROUNDS.splice(i, 1); }
+}
 
 // ---------------------------------------------------------------- animated backdrop
 const VERT = /* glsl */`
@@ -494,9 +514,10 @@ void main() { vUv = uv; gl_Position = vec4(position.xy, 0.9999, 1.0); }`;
 const SHOW_FRAG = /* glsl */`
 uniform sampler2D map;
 uniform float uLinear;
+uniform vec4 uUv;
 varying vec2 vUv;
 void main() {
-  vec4 c = texture2D(map, vUv);
+  vec4 c = texture2D(map, vUv * uUv.xy + uUv.zw);
   if (uLinear > 0.5) c.rgb = mix(c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, c.rgb));
   gl_FragColor = c;
 }`;
@@ -537,7 +558,7 @@ function drawInto(renderer, target, id, time) {
 export function createBackdrop() {
   const target = new THREE.WebGLRenderTarget(2, 2, { depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter });
   let full = null;
-  const show = new THREE.ShaderMaterial({ uniforms: { map: { value: target.texture }, uLinear: { value: 0 } }, vertexShader: SHOW_VERT, fragmentShader: SHOW_FRAG, depthTest: false, depthWrite: false });
+  const show = new THREE.ShaderMaterial({ uniforms: { map: { value: target.texture }, uLinear: { value: 0 }, uUv: { value: new THREE.Vector4(1, 1, 0, 0) } }, vertexShader: SHOW_VERT, fragmentShader: SHOW_FRAG, depthTest: false, depthWrite: false });
   const mesh = new THREE.Mesh(quad, show);
   mesh.frustumCulled = false;
   mesh.renderOrder = -1000;
@@ -552,12 +573,25 @@ export function createBackdrop() {
     return false;
   }
   mesh.setLinear = (on) => { show.uniforms.uLinear.value = on ? 1 : 0; };
+  mesh.now = () => time;
+  let image = null;
   mesh.set = (bg) => {
     id = bg.kind === 'shader' ? bg.scene : null;
-    mesh.visible = !!id;
+    image = bg.kind === 'image' ? bg : null;
+    show.uniforms.map.value = image ? image.texture : target.texture;
+    show.uniforms.uUv.value.set(1, 1, 0, 0);
+    mesh.visible = !!id || !!image;
     since = Infinity;
   };
+  // the picture covers the screen: crop the sides or the top and bottom, keep its proportions
+  const cover = (renderer) => {
+    renderer.getDrawingBufferSize(size);
+    const sa = size.x / Math.max(size.y, 1), ia = image.image.width / Math.max(image.image.height, 1);
+    const sx = sa < ia ? sa / ia : 1, sy = sa < ia ? 1 : ia / sa;
+    show.uniforms.uUv.value.set(sx, sy, (1 - sx) / 2, (1 - sy) / 2);
+  };
   mesh.tick = (renderer, dt) => {
+    if (image) { cover(renderer); return; }
     if (!id) return;
     time += dt; since += dt;
     const resized = fit(renderer, target, BG_MAX_SIZE);
@@ -566,6 +600,7 @@ export function createBackdrop() {
     drawInto(renderer, target, id, time);
   };
   mesh.renderFull = (renderer) => {
+    if (image) { cover(renderer); return; }
     if (!id) return;
     full ??= new THREE.WebGLRenderTarget(2, 2, { depthBuffer: false });
     fit(renderer, full, 8192);
@@ -573,6 +608,7 @@ export function createBackdrop() {
     show.uniforms.map.value = full.texture;
   };
   mesh.endFull = () => {
+    if (image) return;
     show.uniforms.map.value = target.texture;
     if (full) { full.dispose(); full = null; }
   };
@@ -603,4 +639,64 @@ export function backgroundThumb(name) {
     thumbCache.set(bg.name, `url(${c.toDataURL()}) center / cover`);
   }
   return thumbCache.get(bg.name);
+}
+
+// ---------------------------------------------------------------- light from the background
+// What the background tells about the light around the character: colours (linear) of the whole picture,
+// of the top (sky) and of the bottom (ground), how bright it looks, and its brightest spot (a moon, a lamp,
+// a glow) with where it is on screen (x right, y up, -0.5..0.5) and how much it stands out (0..1).
+const AW = 48, AH = 27;
+let atarget = null;
+export function analyzeBackground(renderer, name, time = 14) {
+  const bg = findBackground(name);
+  const C = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
+  if (bg.kind !== 'shader' && bg.kind !== 'image') {
+    const c = bg.kind === 'color' ? new THREE.Color(bg.color) : new THREE.Color(1, 1, 1);
+    const lin = c.clone(); // THREE.Color stores linear
+    return { kind: bg.kind, avg: lin, top: lin, bottom: lin, center: lin, display: c.getHSL({}).l, spot: null };
+  }
+  let px;
+  if (bg.kind === 'image') {
+    // the part of the picture a 16:9 screen shows, drawn small; rows flipped to match the GL read below
+    const c = document.createElement('canvas'); c.width = AW; c.height = AH;
+    const g = c.getContext('2d', { willReadFrequently: true }), im = bg.image;
+    const ia = im.width / im.height, sa = AW / AH;
+    const sw = ia > sa ? im.height * sa : im.width, sh = ia > sa ? im.height : im.width / sa;
+    g.translate(0, AH); g.scale(1, -1);
+    g.drawImage(im, (im.width - sw) / 2, (im.height - sh) / 2, sw, sh, 0, 0, AW, AH);
+    px = g.getImageData(0, 0, AW, AH).data;
+  } else {
+    atarget ??= new THREE.WebGLRenderTarget(AW, AH, { depthBuffer: false });
+    drawInto(renderer, atarget, bg.scene, time);
+    px = new Uint8Array(AW * AH * 4);
+    renderer.readRenderTargetPixels(atarget, 0, 0, AW, AH, px);
+  }
+  const sum = () => ({ r: 0, g: 0, b: 0, n: 0 });
+  const all = sum(), top = sum(), bot = sum(), mid = sum();
+  const lum = new Float32Array(AW * AH), cols = new Float32Array(AW * AH * 3);
+  let disp = 0;
+  const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  for (let y = 0; y < AH; y++) for (let x = 0; x < AW; x++) {
+    const i = y * AW + x, r = lin(px[i * 4]), g = lin(px[i * 4 + 1]), b = lin(px[i * 4 + 2]);
+    cols[i * 3] = r; cols[i * 3 + 1] = g; cols[i * 3 + 2] = b;
+    lum[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    disp += (0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2]) / 255;
+    const add = (s) => { s.r += r; s.g += g; s.b += b; s.n++; };
+    add(all);
+    const fy = y / (AH - 1), fx = x / (AW - 1); // rows come bottom-up
+    if (fy > 0.6) add(top);
+    if (fy < 0.3) add(bot);
+    if (fx > 0.25 && fx < 0.75 && fy > 0.15 && fy < 0.85) add(mid);
+  }
+  const avg = (s) => new THREE.Color(s.r / s.n, s.g / s.n, s.b / s.n);
+  // brightest 4 % of the picture
+  const idx = [...lum.keys()].sort((a, b) => lum[b] - lum[a]).slice(0, Math.max(4, Math.round(AW * AH * 0.04)));
+  const sp = { r: 0, g: 0, b: 0, x: 0, y: 0, l: 0 };
+  for (const i of idx) { sp.r += cols[i * 3]; sp.g += cols[i * 3 + 1]; sp.b += cols[i * 3 + 2]; sp.x += (i % AW) / (AW - 1) - 0.5; sp.y += Math.floor(i / AW) / (AH - 1) - 0.5; sp.l += lum[i]; }
+  const n = idx.length, A = avg(all), la = 0.2126 * A.r + 0.7152 * A.g + 0.0722 * A.b;
+  const ls = sp.l / n;
+  return {
+    kind: bg.kind, avg: A, top: avg(top), bottom: avg(bot), center: avg(mid), display: disp / (AW * AH),
+    spot: { color: new THREE.Color(sp.r / n, sp.g / n, sp.b / n), x: sp.x / n, y: sp.y / n, strength: Math.min(1, Math.max(0, (ls - la) / Math.max(ls, 1e-4))) },
+  };
 }

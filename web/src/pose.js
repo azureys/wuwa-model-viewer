@@ -217,41 +217,92 @@ export class PoseTool {
 }
 
 // ---------- spring bones ----------
+// Wind: a steady push in one world direction, with gusts, flutter (each strand a little out of step) and
+// optionally a direction that wanders all around. Shared by every character (app.js passes one object).
+export const WIND_DEFAULTS = { on: false, strength: 0.6, gusts: 0.5, flutter: 0.4, swirl: 0, dir: [0, 0, -1] };
+const WIND_ACC = 14; // m/s² at strength 1
+export function windAt(w, t, out = new THREE.Vector3()) {
+  out.fromArray(w.dir).normalize();
+  if (w.swirl > 0) {
+    // the direction wanders around the vertical axis; at swirl 1 it can come from anywhere
+    const a = w.swirl * Math.PI * (Math.sin(0.21 * t) + 0.6 * Math.sin(0.53 * t + 1.3) + 0.3 * Math.sin(1.1 * t + 0.4)) / 1.3;
+    out.applyAxisAngle(_up, a);
+    out.y += w.swirl * 0.25 * Math.sin(0.37 * t + 2.1); out.normalize();
+  }
+  const gust = Math.max(0.08, 1 + w.gusts * (0.55 * Math.sin(1.13 * t) + 0.3 * Math.sin(2.71 * t + 0.8) + 0.2 * Math.sin(5.93 * t + 2.1)));
+  return out.multiplyScalar(w.strength * WIND_ACC * gust);
+}
+const _up = new THREE.Vector3(0, 1, 0), _w = new THREE.Vector3(), _side = new THREE.Vector3(), _f = new THREE.Vector3();
+
 export class SpringBones {
   constructor() {
     this.enabled = false;
     this.stiffness = 0.12;
     this.damping = 0.18;
     this.gravity = 0.4;
+    this.wind = null; // a WIND_DEFAULTS-like object, or null
     this.chains = [];
     this.rig = null;
+    this.time = 0;
+    this.applied = false;
   }
   setRig(rig) {
     this.rig = rig;
     this.chains = [];
     if (!rig) return;
     const dyn = (b) => /^(Bone_(Hair|Piao|Skirt|Other|Chest|Tail|Prop)|Hair|Skirt|Ribbon)/i.test(b.userData.name ?? '');
+    let i = 0;
     for (const b of rig.bones) {
       if (!dyn(b) || !(b.parent?.isBone)) continue;
       const child = b.children.find((c) => c.isBone);
       const tailLocal = child ? child.position.clone() : (b.position.lengthSq() > 1e-6 ? b.position.clone().normalize().multiplyScalar(Math.max(b.position.length() * 0.8, 2)) : new THREE.Vector3(3, 0, 0));
-      this.chains.push({ bone: b, tailLocal, p: null, pp: null, len: 0, depth: depthOf(b) });
+      this.chains.push({ bone: b, tailLocal, p: null, pp: null, len: 0, depth: depthOf(b), base: new THREE.Quaternion(), written: null, phase: (i++ * 2.399) % (Math.PI * 2) });
     }
     this.chains.sort((a, b) => a.depth - b.depth);
   }
   reset() { for (const c of this.chains) c.p = null; }
+  // The rotation the animation or the pose put on a bone. When nobody touched it since our last write,
+  // it is still the one we stored, so a paused pose keeps a fixed rest shape (instead of drifting).
+  restBase(c) {
+    const b = c.bone;
+    if (c.written && b.quaternion.equals(c.written)) b.quaternion.copy(c.base);
+    else c.base.copy(b.quaternion);
+  }
+  // physics turned off: put every bone back where the animation or pose had it
+  release() {
+    for (const c of this.chains) { if (c.written && c.bone.quaternion.equals(c.written)) c.bone.quaternion.copy(c.base); c.written = null; c.p = null; }
+    this.applied = false;
+  }
   update(dt) {
-    if (!this.enabled || !this.rig || !dt) return;
+    if (!this.enabled || !this.rig || !dt) { if (this.applied) this.release(); return; }
+    this.applied = true;
+    // fixed steps of at most 1/60 s, so the hair looks the same at any frame rate
+    const n = Math.min(4, Math.max(1, Math.ceil(dt * 60 - 1e-3)));
+    for (let i = 0; i < n; i++) this.step(dt / n);
+  }
+  step(dt) {
+    this.time += dt;
     const g = new THREE.Vector3(0, -this.gravity * 9.8, 0);
+    const w = this.wind?.on && this.wind.strength > 0 ? windAt(this.wind, this.time, _w) : null;
+    if (w) { _side.crossVectors(w, _up); if (_side.lengthSq() < 1e-8) _side.set(1, 0, 0); _side.normalize(); }
+    const flutter = w ? this.wind.flutter * w.length() * 0.6 : 0;
     for (const c of this.chains) {
       const b = c.bone;
+      this.restBase(c);
       b.updateWorldMatrix(true, false);
       const head = b.getWorldPosition(_v1);
       const target = _v2.copy(c.tailLocal).applyMatrix4(b.matrixWorld);
-      if (!c.p) { c.p = target.clone(); c.pp = target.clone(); c.len = head.distanceTo(target); continue; }
+      if (!c.p) { c.p = target.clone(); c.pp = target.clone(); c.len = head.distanceTo(target); c.written = null; continue; }
       const vel = _v3.subVectors(c.p, c.pp).multiplyScalar(1 - this.damping);
       c.pp.copy(c.p);
-      c.p.add(vel).addScaledVector(g, dt * dt).lerp(target, this.stiffness);
+      c.p.add(vel).addScaledVector(g, dt * dt);
+      if (w) {
+        // strands further along a chain move more freely and a little out of step with each other
+        const t = this.time, ph = c.phase + c.depth * 0.7;
+        _f.copy(w).addScaledVector(_side, flutter * Math.sin(8.3 * t + ph)).addScaledVector(_up, flutter * 0.5 * Math.cos(6.1 * t + ph * 1.3));
+        c.p.addScaledVector(_f, dt * dt);
+      }
+      c.p.lerp(target, this.stiffness);
       const dir = new THREE.Vector3().subVectors(c.p, head);
       const l = dir.length() || 1;
       c.p.copy(head).addScaledVector(dir, c.len / l);
@@ -263,6 +314,7 @@ export class SpringBones {
       const bw = b.getWorldQuaternion(_q2);
       b.quaternion.copy(pw.invert().multiply(dq.multiply(bw)));
       b.updateWorldMatrix(false, false);
+      (c.written ??= new THREE.Quaternion()).copy(b.quaternion);
     }
   }
 }
