@@ -100,8 +100,9 @@ function mainLight(viewer) {
   }
   if (pick) {
     _L.copy(pick.position).sub(viewer.lightTarget.position);
-    const c = pick.color, mx = Math.max(c.r, c.g, c.b, 1e-3);
-    toonGlobals.uMainLightCol.value.setRGB(c.r / mx, c.g / mx, c.b / mx);
+    // colour × intensity, the same value three.js hands the shader for this light (the shader matches it
+    // to leave the main light out of the "other lights")
+    toonGlobals.uMainLightCol.value.copy(pick.color).multiplyScalar(pick.intensity);
   } else {
     _L.copy(viewer.camera.position).sub(viewer.controls.target);
     toonGlobals.uMainLightCol.value.setRGB(1, 1, 1);

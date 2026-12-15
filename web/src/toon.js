@@ -212,12 +212,20 @@ void main() {
   vec3 lightSum = ambientLightColor * tint * envShade;
   vec3 spec = vec3(0.0);
   vec3 rim = vec3(0.0);
+  // game shading: the ambient / hemisphere lights colour the shadows, every light but the main one adds
+  // its own soft light and rim on top
+  vec3 gAmb = ambientLightColor;
+  vec3 gExtra = vec3(0.0);
+  vec3 gRim = vec3(0.0);
+  vec3 gMainDir = normalize(uMainLightV);
   vec4 mask = uHasMask > 0.5 ? texture2D(maskMap, vUv) : vec4(0.0);
   IncidentLight directLight;
 
   #if NUM_HEMI_LIGHTS > 0
   for (int i = 0; i < NUM_HEMI_LIGHTS; i++) {
-    lightSum += getHemisphereLightIrradiance(hemisphereLights[i], N) * tint;
+    vec3 hemiIrr = getHemisphereLightIrradiance(hemisphereLights[i], N);
+    lightSum += hemiIrr * tint;
+    gAmb += hemiIrr;
   }
   #endif
 
@@ -230,7 +238,13 @@ void main() {
     float nh = max(dot(N, H), 0.0); \\
     if (uKind == 1) spec += C * s * mask.r * smoothstep(0.55, 0.9, nh) * 0.6 * uSpecStrength; \\
     else if (uKind == 0) spec += C * s * pow(nh, uSpecPower) * 0.12 * uSpecStrength; \\
-    rim += C * fres * smoothstep(-0.2, 0.6, ndl) * smoothstep(-0.5, 0.2, -dot(L, V) * 0.5 + ndl * 0.5); \\
+    /* rim: the silhouette lights up on the light's side; strongest for a light behind (back light) */ \\
+    vec3 rimL = C * pow(1.0 - ndv, 3.0) * smoothstep(-0.3, 0.35, ndl) * mix(0.35, 1.6, smoothstep(-0.2, 0.7, -dot(L, V))); \\
+    rim += rimL; \\
+    if (!(dot(L, gMainDir) > 0.995 && all(lessThan(abs(C - uMainLightCol), vec3(0.003))))) { \\
+      gExtra += C * smoothstep(-0.15, 0.35, ndl); \\
+      gRim += rimL; \\
+    } \\
   }
 
   #if NUM_DIR_LIGHTS > 0
@@ -290,7 +304,7 @@ void main() {
     float fs = clamp(clamp(1.0 - litF, 0.0, 1.0) - 0.01, 0.0, 1.0);
     float s = clamp(fs + clamp(clamp(1.0 - sdf.b, 0.0, 1.0) - 0.5, 0.0, 1.0) * 0.5, 0.0, 1.0);
     vec3 rampC = gwRamp(litF - clamp(0.55 - sdf.b, 0.0, 1.0), 0.9);
-    vec3 sh = mix(rampC, uGameShadowColor * vec3(1.0, 0.7084, 0.686), 0.888) * envShade;
+    vec3 sh = mix(rampC, uGameShadowColor * vec3(1.0, 0.7084, 0.686), 0.888) * envShade * gAmb;
     vec3 hsv = gwRgb2Hsv(mix(vec3(1.0), sh, s));
     hsv.y *= 0.8; hsv.z *= 1.075;
     vec3 tone = mix(vec3(1.0), gwHsv2Rgb(hsv) * 0.75, s) + 0.1 * rampC;
@@ -313,7 +327,7 @@ void main() {
     float skin = gwSmooth(0.01, 0.4, idc.r);
     vec4 ftm = uHasFtm > 0.5 ? texture2D(uFtmMap, vUv) : vec4(1.0, 0.0, 0.5, 0.0);
     vec3 rampC = gwRamp((lit - 0.0314) * 0.5 * msk, mix((1.0 - ftm.g) * 0.5, 0.9, skin));
-    vec3 sh = mix(rampC, uGameShadowColor * mix(vec3(1.0), vec3(1.0, 0.7084, 0.686), skin), 0.888) * 0.75 * envShade;
+    vec3 sh = mix(rampC, uGameShadowColor * mix(vec3(1.0), vec3(1.0, 0.7084, 0.686), skin), 0.888) * 0.75 * envShade * gAmb;
     vec3 tone = mix(vec3(1.0), sh, s) + 0.1 * rampC;
     // hair: the HM map's highlight band, a little stronger facing the camera
     float hl = mix(0.5, 1.0, ndv) * hm.r * 0.63 * step(0.5, hm.b);
@@ -337,6 +351,11 @@ void main() {
   if (!gameBody && !gameFace && !(uGame > 0.5 && uKind == 3)) {
     color += spec * mix(albedo, vec3(1.0), 0.5);
     color += rim * uRimStrength * mix(albedo, vec3(1.0), 0.35) * 0.5;
+  }
+  if (gameBody || gameFace) {
+    // the other lights (back light, fill, lamps): soft light where they reach, and their rim
+    color += albedo * gExtra * 0.45;
+    color += gRim * uRimStrength * mix(albedo, vec3(1.0), 0.35) * 0.5;
   }
 
   if (uKind == 2 && uBlush > 0.001) {

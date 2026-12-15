@@ -1380,7 +1380,7 @@ function renderLookTab(body) {
   body.append(slider('Outline width', { min: 0, max: 4, value: look.outline, onInput: (v) => { look.outline = v; applyLook(); } }));
   body.append(h('h3', {}, 'Shading'));
   body.append(toggle('Game shading (beta)', !!look.game, (v) => { look.game = v; applyLook(); }));
-  body.append(h('p', { class: 'hint' }, "Closer to the game: shadow colours from the character's ramp map, face shadows from its SDF map, and one main light (the first directional light). The other lights and the shadow softness and specular sliders don't affect it; rim light, exposure and saturation do."));
+  body.append(h('p', { class: 'hint' }, "Closer to the game: shadow colours from the character's ramp map and face shadows from its SDF map. The first directional light is the main light (its direction, colour and intensity shape the shading); ambient lights colour the shadows; every other light adds its own light and rim. The shadow softness and specular sliders don't apply."));
   body.append(resetBtn('Reset shading and color', () => {
     for (const k of ['outline', 'outlineOn', 'rim', 'soft', 'selfShadow', 'spec', 'sat', 'exposure']) look[k] = LOOK_DEFAULTS[k];
     applyLook(); renderTab(); toast('Shading and color back to default');
