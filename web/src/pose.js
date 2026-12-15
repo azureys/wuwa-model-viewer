@@ -276,7 +276,7 @@ export class SpringBones {
   update(dt) {
     if (!this.enabled || !this.rig || !dt) { if (this.applied) this.release(); return; }
     this.applied = true;
-    // fixed steps of at most 1/60 s, so the hair looks the same at any frame rate
+    // steps of at most 1/60 s (slow frames are split), so the hair looks the same at any frame rate
     const n = Math.min(4, Math.max(1, Math.ceil(dt * 60 - 1e-3)));
     for (let i = 0; i < n; i++) this.step(dt / n);
   }
@@ -293,7 +293,10 @@ export class SpringBones {
       const head = b.getWorldPosition(_v1);
       const target = _v2.copy(c.tailLocal).applyMatrix4(b.matrixWorld);
       if (!c.p) { c.p = target.clone(); c.pp = target.clone(); c.len = head.distanceTo(target); c.written = null; continue; }
-      const vel = _v3.subVectors(c.p, c.pp).multiplyScalar(1 - this.damping);
+      // stiffness and damping are tuned per 1/60 s; scale them to this step's length so the pull back to the
+      // rest shape (and so how far wind and gravity can push) is the same on 60, 120 or 240 Hz screens
+      const r = dt * 60;
+      const vel = _v3.subVectors(c.p, c.pp).multiplyScalar(Math.pow(1 - this.damping, r));
       c.pp.copy(c.p);
       c.p.add(vel).addScaledVector(g, dt * dt);
       if (w) {
@@ -302,7 +305,7 @@ export class SpringBones {
         _f.copy(w).addScaledVector(_side, flutter * Math.sin(8.3 * t + ph)).addScaledVector(_up, flutter * 0.5 * Math.cos(6.1 * t + ph * 1.3));
         c.p.addScaledVector(_f, dt * dt);
       }
-      c.p.lerp(target, this.stiffness);
+      c.p.lerp(target, Math.min(1, this.stiffness * r * r));
       const dir = new THREE.Vector3().subVectors(c.p, head);
       const l = dir.length() || 1;
       c.p.copy(head).addScaledVector(dir, c.len / l);
