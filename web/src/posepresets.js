@@ -92,6 +92,14 @@ export const POSE_PRESETS = [
     L: { upper: [0.1, 0.25, 1], fore: [-0.4, 0.9, 0.3], elbow: [0, -1, 0], palm: [-0.3, 0, -1], fingers: [-0.3, 1, 0] },
     R: { ik: ['Pelvis', [0.12, 0.1, 0.06]], elbow: [1, 0.5, -0.3], palm: [-1, 0, 0], fingers: [0, -0.4, 1] },
     ground: [[B('Pelvis'), 0.15], [B('Spine2'), 0.14], [B('Head'), 0.13], ...both('Calf', 0.06), ...both('Foot', 0.05)] },
+  // "the pose": on the stomach, propped on the elbows, chin in the hands, lower legs up in the air.
+  // Posed standing (the floor will be in front of her, +z) and then laid face down.
+  { id: 'stomach', group: 'Lying', label: 'Lying on the stomach', lie: 'front',
+    spine: [0, 1, -0.6], neck: [0, 0.75, -0.66], head: { up: [0, 0.35, -1], face: [0, 1, 0.3] },
+    arms: { ik: ['Head', [0.045, 0.1, 0.07]], elbow: [0.45, 0, 1], palm: [-1, 0, 0.1], fingers: [-0.15, 0.35, -1] },
+    legL: { thigh: [0.08, -1, 0.05], knee: [0, 0, 1], calf: [0.06, -0.3, -1], calfKnee: [0, -1, 0], sole: [0, -0.1, -1], toes: [0.05, -1, 0.15] },
+    legR: { thigh: [0.06, -1, 0.05], knee: [0, 0, 1], calf: [-0.15, 0.25, -1], calfKnee: [0, -1, 0], sole: [0, 0.2, -1], toes: [-0.1, -1, -0.1] },
+    ground: [[B('Pelvis'), 0.11], ...both('Forearm', 0.045), ...both('Calf', 0.055)] },
 ];
 
 // ---------------------------------------------------------------- the solver
@@ -224,10 +232,10 @@ export function applyPosePreset(rig, preset) {
   }
 
   if (preset.lie && root?.parent) {
-    // lying across the default view: on the back face up, or on the left side facing the camera
+    // lying across the default view: on the back face up, face down ('front'), or on the left side
     const turn = preset.lie === 'side'
       ? new THREE.Quaternion().setFromAxisAngle(fr.F, (Math.PI / 2) * fr.sideL)
-      : new THREE.Quaternion().setFromAxisAngle(fr.U, Math.PI / 2).multiply(new THREE.Quaternion().setFromUnitVectors(fr.F, fr.U));
+      : new THREE.Quaternion().setFromAxisAngle(fr.U, Math.PI / 2).multiply(new THREE.Quaternion().setFromUnitVectors(fr.F, preset.lie === 'front' ? fr.U.clone().negate() : fr.U));
     root.quaternion.copy(root.parent.getWorldQuaternion(_q2).invert().multiply(turn.multiply(root.getWorldQuaternion(_q))));
     root.updateMatrixWorld(true);
   }
