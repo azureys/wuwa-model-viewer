@@ -80,7 +80,7 @@ for (const k of ACTOR_KEYS) Object.defineProperty(S, k, { get: () => cur()[k], s
 const pose = new PoseTool(viewer, (why) => { if (why === 'select' && S.tab === 'pose') renderTab(); });
 // physics settings are shared by everyone; each actor runs its own simulation with them
 const springs = new SpringBones();
-const SPRING_DEFAULTS = { enabled: springs.enabled, stiffness: springs.stiffness, gravity: springs.gravity, damping: springs.damping };
+const SPRING_DEFAULTS = { enabled: springs.enabled, stiffness: springs.stiffness, gravity: springs.gravity, damping: springs.damping, hairOnly: false };
 // wind: one for the whole scene. `from` (degrees: 0 front, 90 her left, 180 behind, 270 her right) and
 // `elev` (+ from above, − from below) are relative to the active character when they were set; `dir` is
 // the resulting world direction the air moves in, so the wind stays put when a character turns.
@@ -655,7 +655,7 @@ function applyMorphs(a = cur(), dt = 0) {
 // every character runs its own animation, expressions and physics, all with the shared physics settings
 function stepSprings(a, dt) {
   const s = a.springs;
-  s.enabled = springs.enabled; s.stiffness = springs.stiffness; s.gravity = springs.gravity; s.damping = springs.damping; s.wind = wind;
+  s.enabled = springs.enabled; s.stiffness = springs.stiffness; s.gravity = springs.gravity; s.damping = springs.damping; s.hairOnly = springs.hairOnly; s.wind = wind;
   s.update(dt);
 }
 // game shading follows the main light and each head (gameshade.js); no-op while it is off
@@ -1030,6 +1030,12 @@ function renderPoseTab(body) {
   ));
   body.append(h('h3', {}, 'Physics'));
   body.append(toggle('Hair, skirt and ribbons follow the motion', springs.enabled, (v) => { springs.enabled = v; for (const a of actors) a.springs.reset(); }));
+  {
+    const n = cur().springs.chains.length, hair = cur().springs.hairCount;
+    body.append(h('div', { class: 'row' }, h('label', {}, 'Moves'),
+      chips([[false, 'Hair and clothes'], [true, 'Hair only']], !!springs.hairOnly, (v) => { springs.hairOnly = v; for (const a of actors) a.springs.reset(); renderTab(); })));
+    body.append(h('p', { class: 'hint' }, n ? `This character: ${hair} hair bones, ${n - hair} for skirts, ribbons and other loose parts.` : 'This character has no bones the physics can move.'));
+  }
   body.append(slider('Stiffness', { min: 0.02, max: 0.6, value: springs.stiffness, onInput: (v) => (springs.stiffness = v) }));
   body.append(slider('Gravity', { min: 0, max: 1.5, value: springs.gravity, onInput: (v) => (springs.gravity = v) }));
   body.append(slider('Damping', { min: 0.02, max: 0.6, value: springs.damping, onInput: (v) => (springs.damping = v) }));
@@ -1045,6 +1051,8 @@ function renderWind(body) {
   }));
   const set = (k, v) => { wind[k] = v; aimWind(); };
   const wrap = h('div', { class: 'wind' + (wind.on ? '' : ' off') });
+  wrap.append(h('div', { class: 'row' }, h('label', {}, 'Pushes'),
+    chips([[true, 'Hair only'], [false, 'Hair and clothes']], wind.hairOnly !== false, (v) => { wind.hairOnly = v; saveWind(); renderTab(); })));
   // top view: the character in the middle facing you; drag the dot to say where the wind comes from
   const NS = 'http://www.w3.org/2000/svg', R = 40;
   const svg = document.createElementNS(NS, 'svg');
