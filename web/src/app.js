@@ -155,6 +155,7 @@ function applyLook() {
   platform.store.set('look', look);
 }
 applyLook();
+toonGlobals.uMarkShow.value = platform.store.get('tacetMark', true) ? 1 : 0;
 viewer.setRenderScale(look.renderScale);
 // photo effects (bloom, depth of field, filters…), all off by default
 // soften edges starts a little on for computers; phones keep the direct (faster) path until it is turned on
@@ -1170,6 +1171,8 @@ function flashIsland(s, i) {
 
 // ---- Face: preset expressions
 function renderFaceTab(body) {
+  // characters whose face material paints the Tacet mark (resonator mark) on the forehead
+  if (S.rig?.hasMark) body.append(toggle('Tacet mark', toonGlobals.uMarkShow.value > 0.5, (v) => { toonGlobals.uMarkShow.value = v ? 1 : 0; platform.store.set('tacetMark', v); }));
   if (!S.faceMorphs.length) { body.append(h('p', { class: 'hint' }, 'This model has no facial expressions.')); return; }
   const pick = (id) => {
     S.face.set(id);
