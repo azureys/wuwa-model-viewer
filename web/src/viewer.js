@@ -183,10 +183,16 @@ export class Viewer {
     if (!c.enabled || this.tween) return;
     // pan / zoom-to-finger can drag the pivot away; pull it back (and the camera with it) so rotating
     // always turns around the character instead of empty space
-    const off = _tmp.subVectors(t, this.focus);
+    // The allowed zone is around where the character stands and also around where it is right now
+    // (trackPoints: its hips), so a jump or a flying skill can still be framed.
     const lim = this.focusRadius * 1.1;
-    if (off.length() > lim) {
-      const d = _tmp2.copy(off).setLength(off.length() - lim);
+    let best = _tmp.subVectors(t, this.focus), bestLen = best.length();
+    for (const p of this.trackPoints?.() ?? []) {
+      const o = _tmp2.subVectors(t, p), l = o.length();
+      if (l < bestLen) { best.copy(o); bestLen = l; }
+    }
+    if (bestLen > lim) {
+      const d = best.setLength(bestLen - lim);
       t.sub(d); cam.sub(d);
     }
   }

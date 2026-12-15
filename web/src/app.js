@@ -108,6 +108,8 @@ function aimWind() {
   saveWind();
 }
 viewer.headPosition = () => S.rig?.findBone('Bip001Head')?.getWorldPosition(new THREE.Vector3()) ?? null;
+// the camera may follow a character wherever its animation takes it (flying skills, jumps)
+viewer.trackPoints = () => actors.filter((a) => a.rig && !a.loading && a.root.visible).map((a) => (a.rig.findBone('Bip001Pelvis') ?? a.rig.findBone('Bip001'))?.getWorldPosition(new THREE.Vector3())).filter(Boolean);
 
 // lights / background / look restored from the last session
 viewer.setLights(platform.store.get('lights', null)?.map((l) => newLight(l.type, l)) ?? LIGHT_PRESETS['Studio']());
