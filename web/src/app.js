@@ -62,6 +62,7 @@ function newActor() {
     id: ++actorSeq, root, springs: new SpringBones(), loading: false, gen: 0, place: { x: 0, z: 0, turn: 0 }, box: null, flashT: 0,
     modelId: null, modelName: '', pkg: null, cat: null,
     rig: null, mixer: null, extras: [],   // weapons / props: { kind, entry, pieces: [{ path, name, bone, rig, mixer }], visible, loaded }
+    hiddenProps: new Set(),               // names of props turned off in the Clothes tab
     weapon: null, usesWeapon: false,      // the weapon picked in the top bar; whether the current animation holds one
     animPath: null, clip: null, ribbonPath: null, time: 0, duration: 0, playing: true, loop: true, speed: 1,
     inPlace: false, animFace: true, autoRibbon: true, bindPose: false,
@@ -513,7 +514,7 @@ async function syncExtras(a = cur()) {
   const base = a.animPath?.split('/').pop().toLowerCase();
   for (const x of a.extras) {
     const match = base ? x.entry.anims.find((p) => p.split('/').pop().toLowerCase() === base) : null;
-    const want = x.kind === 'weapon' ? x === a.weapon && (a.usesWeapon || !!match) : !!match;
+    const want = x.kind === 'weapon' ? x === a.weapon && (a.usesWeapon || !!match) : !!match && !a.hiddenProps.has(x.entry.name);
     if (want && !x.loaded) await loadExtra(x, a);
     x.visible = want;
     const anim = match && want ? await loadAnim(a.pkg, match) : null;
@@ -626,7 +627,8 @@ async function addWeaponExtra(w) {
   } finally { status(null); }
 }
 $('#weaponSelect').onchange = async (e) => {
-  const c = weaponChoices[+e.target.value], a = cur();
+  // "No weapon" has the value '' (which +'' would turn into 0, the first weapon)
+  const c = e.target.value === '' ? null : weaponChoices[+e.target.value], a = cur();
   a.weapon = c?.extra ?? (c?.remote ? await addWeaponExtra(c.remote) : null) ?? (c?.remote ? a.weapon : null);
   if (a === active) fillWeaponPicker();
   saveModelPrefs(a);
@@ -813,7 +815,7 @@ function saveModelPrefs(a = cur()) {
   for (const { model, section } of a.rig.allSections()) {
     sections[model.file + '|' + section.name] = { v: section.visible, h: [...section.hidden] };
   }
-  platform.store.set(prefsKey(a), { sections, models: a.rig.models.map((m) => m.visible), weapon: a.weapon ? a.weapon.entry.name : null });
+  platform.store.set(prefsKey(a), { sections, models: a.rig.models.map((m) => m.visible), weapon: a.weapon ? a.weapon.entry.name : null, hiddenProps: [...a.hiddenProps] });
 }
 function restoreModelPrefs(a = cur()) {
   const p = platform.store.get(prefsKey(a), null); if (!p) return;
@@ -823,6 +825,7 @@ function restoreModelPrefs(a = cur()) {
     for (const i of s.h ?? []) setIslandHidden(section, i, true);
   }
   p.models?.forEach((v, i) => a.rig.models[i] && a.rig.setModelVisible(a.rig.models[i], v));
+  a.hiddenProps = new Set(p.hiddenProps ?? []);
 }
 
 // ---------------------------------------------------------------- bottom sheet size & live preview
@@ -1125,6 +1128,22 @@ function sw(checked, onChange) {
   return h('label', { class: 'switch sm', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', checked, onchange: (e) => onChange(e.target.checked) }), h('span'));
 }
 function renderPartsTab(body) {
+  // objects that come with some of the character's animations (a doll, flowers, a sword…)
+  const props = S.extras.filter((x) => x.kind === 'prop');
+  if (props.length) {
+    body.append(h('h3', {}, 'Props'));
+    body.append(h('p', { class: 'hint' }, 'Objects that appear with some animations. Turn one off to keep it hidden.'));
+    const a = cur();
+    // EKatixiyaQishiMd10011 → Qishi (the character's code name and the model number dropped)
+    const label = (x) => x.entry.name.replace(/Md\d+$/i, '').replace(/^E?[A-Za-z][a-z]+(?=[A-Z])/, '') || x.entry.name;
+    for (const x of props) {
+      body.append(toggle(label(x) + (x.visible ? ' (in this animation)' : ''), !a.hiddenProps.has(x.entry.name), async (v) => {
+        if (v) a.hiddenProps.delete(x.entry.name); else a.hiddenProps.add(x.entry.name);
+        saveModelPrefs(a); await syncExtras(a); setTime(a.time, a); renderTab();
+      }));
+    }
+    body.append(h('h3', {}, 'Clothes'));
+  }
   body.append(h('div', { class: 'grid3' },
     h('button', { class: 'btn' + (S.cutMode ? ' on' : ''), onclick: () => { setCutMode(!S.cutMode); renderTab(); } }, S.cutMode ? '✂ On' : '✂ Scissors'),
     h('button', { class: 'btn', onclick: () => { const c = cutHistory.pop(); if (c) { setIslandHidden(c.section, c.island, false); saveModelPrefs(c.actor); renderTab(); } } }, '↶ Undo'),
