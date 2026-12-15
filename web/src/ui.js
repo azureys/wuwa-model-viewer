@@ -52,11 +52,18 @@ export function popMenu(anchor, items) {
   const close = popover(anchor, h('div', {}, items.map(([ic, label, fn, cls]) => h('button', { class: cls ?? '', onclick: () => { close(); fn(); } }, icon(ic), label))));
 }
 // A field showing the current choice; tapping it opens the list. options: [{ value, label, swatch? }]
-export function dropdown(options, current, onPick) {
-  const opt = options.find((o) => o.value === current) ?? options[0];
-  const btn = h('button', { class: 'dropdown', onclick: () => {
-    const close = popover(btn, h('div', { class: 'dropmenu' }, options.map((o) =>
-      h('button', { class: o.value === current ? 'on' : '', onclick: () => { close(); onPick(o.value); } }, o.swatch, o.label))), { matchWidth: true });
+// options: [{ value, label, swatch?, group? }]; a new `group` starts a small heading in the list.
+// placeholder: shown when nothing matches `current` (instead of the first option).
+export function dropdown(options, current, onPick, { placeholder = null } = {}) {
+  const opt = options.find((o) => o.value === current) ?? (placeholder ? { label: placeholder } : options[0]);
+  const btn = h('button', { class: 'dropdown' + (opt.value === undefined && placeholder ? ' placeholder' : ''), onclick: () => {
+    let group = null;
+    const items = [];
+    for (const o of options) {
+      if (o.group && o.group !== group) { group = o.group; items.push(h('div', { class: 'grp' }, group)); }
+      items.push(h('button', { class: o.value === current ? 'on' : '', onclick: () => { close(); onPick(o.value); } }, o.swatch, o.label));
+    }
+    const close = popover(btn, h('div', { class: 'dropmenu' }, items), { matchWidth: true });
   } }, opt.swatch, h('span', {}, opt.label), icon('chevron'));
   return btn;
 }

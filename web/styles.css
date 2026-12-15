@@ -524,3 +524,8 @@ body.desktop :is(#library, #store) .glass:not(.mcard .info) { background: rgba(2
 body.desktop :is(#library, #store) .glass::before { display: none; }
 /* rows of chips that scroll sideways on phones wrap on desktop */
 body.desktop #sheetBody .chips[style*=nowrap] { flex-wrap: wrap !important; overflow: visible !important; }
+
+/* dropdown group headings and placeholder */
+.dropmenu .grp { padding: 10px 12px 4px; font-size: 10.5px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.dropmenu .grp:first-child { padding-top: 4px; }
+.dropdown.placeholder span { color: var(--muted); }

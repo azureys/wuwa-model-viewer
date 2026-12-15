@@ -65,7 +65,7 @@ function newActor() {
     hiddenProps: new Set(),               // names of props turned off in the Clothes tab
     weapon: null, usesWeapon: false,      // the weapon picked in the top bar; whether the current animation holds one
     animPath: null, clip: null, ribbonPath: null, time: 0, duration: 0, playing: true, loop: true, speed: 1,
-    inPlace: false, animFace: true, autoRibbon: true, bindPose: false,
+    inPlace: false, animFace: true, autoRibbon: true, bindPose: false, posePreset: null,
     face: newFace(), faceMorphs: [], curves: [],
   };
 }
@@ -465,6 +465,7 @@ function renderCastTab(body) {
 // ---------------------------------------------------------------- animation
 async function playAnim(path, a = cur()) {
   if (!a.rig) return;
+  a.posePreset = null;
   const gen = a.gen;
   try {
     status('Loading animation…');
@@ -969,6 +970,9 @@ function applyPresetPose(p) {
   pose.pushUndo();
   S.bindPose = false;
   applyPosePreset(S.rig, p);
+  S.posePreset = p.id;
+  // objects that came with the animation (a doll, flowers…) would float where the animation left them
+  for (const x of cur().extras) if (x.kind === 'prop' && x.visible) { x.visible = false; for (const q of x.pieces) if (q.rig) q.rig.group.visible = false; }
   cur().springs.reset();
   cur().root.updateMatrixWorld(true);
   updatePlayer();
@@ -1015,8 +1019,9 @@ function renderPoseTab(body) {
   }
   body.append(resetBtn('Reset pose', () => { resetPose(); renderTab(); }));
   body.append(h('h3', {}, 'Poses'));
-  body.append(h('p', { class: 'hint' }, 'Ready-made poses (you can adjust them afterwards with the pose tool):'));
-  body.append(h('div', { class: 'chips' }, POSE_PRESETS.map((p) => h('button', { class: 'chip small', onclick: () => applyPresetPose(p) }, p.label))));
+  body.append(dropdown(POSE_PRESETS.map((p) => ({ value: p.id, label: p.label, group: p.group })), S.posePreset ?? null,
+    (id) => applyPresetPose(POSE_PRESETS.find((p) => p.id === id)), { placeholder: 'Ready-made pose…' }));
+  body.append(h('p', { class: 'hint' }, 'You can adjust a ready-made pose afterwards with the pose tool.'));
   body.append(h('div', { class: 'grid3' },
     h('button', { class: 'btn', onclick: () => {
       const data = JSON.stringify(pose.capture(), null, 1);
