@@ -217,19 +217,14 @@ export class PoseTool {
 }
 
 // ---------- spring bones ----------
-// Wind: a steady push in one world direction, with gusts, flutter (each strand a little out of step) and
-// optionally a direction that wanders all around. Shared by every character (app.js passes one object).
-export const WIND_DEFAULTS = { on: false, strength: 0.6, gusts: 0.5, flutter: 0.4, swirl: 0, dir: [0, 0, -1], hairOnly: true };
+// Wind: a steady push on the hair in one world direction, with natural gusts and flutter (each strand a
+// little out of step). Shared by every character (app.js passes one object).
+export const WIND_DEFAULTS = { on: false, strength: 0.6, dir: [0, 0, -1] };
 const WIND_ACC = 20; // m/s² at strength 1 (scaled per bone length, see REF_LEN)
+const GUSTS = 0.5, FLUTTER = 0.4;
 export function windAt(w, t, out = new THREE.Vector3()) {
   out.fromArray(w.dir).normalize();
-  if (w.swirl > 0) {
-    // the direction wanders around the vertical axis; at swirl 1 it can come from anywhere
-    const a = w.swirl * Math.PI * (Math.sin(0.21 * t) + 0.6 * Math.sin(0.53 * t + 1.3) + 0.3 * Math.sin(1.1 * t + 0.4)) / 1.3;
-    out.applyAxisAngle(_up, a);
-    out.y += w.swirl * 0.25 * Math.sin(0.37 * t + 2.1); out.normalize();
-  }
-  const gust = Math.max(0.08, 1 + w.gusts * (0.55 * Math.sin(1.13 * t) + 0.3 * Math.sin(2.71 * t + 0.8) + 0.2 * Math.sin(5.93 * t + 2.1)));
+  const gust = Math.max(0.08, 1 + GUSTS * (0.55 * Math.sin(1.13 * t) + 0.3 * Math.sin(2.71 * t + 0.8) + 0.2 * Math.sin(5.93 * t + 2.1)));
   return out.multiplyScalar(w.strength * WIND_ACC * gust);
 }
 const _up = new THREE.Vector3(0, 1, 0), _w = new THREE.Vector3(), _side = new THREE.Vector3(), _f = new THREE.Vector3();
@@ -241,7 +236,7 @@ export class SpringBones {
     this.damping = 0.35;
     this.gravity = 0.4;
     this.hairOnly = false; // physics only on hair (clothes keep their animated shape)
-    this.wind = null; // a WIND_DEFAULTS-like object, or null; wind.hairOnly: the wind pushes only hair
+    this.wind = null; // a WIND_DEFAULTS-like object, or null; the wind pushes only hair
     this.chains = [];
     this.rig = null;
     this.time = 0;
@@ -298,8 +293,7 @@ export class SpringBones {
     const g = _g.set(0, -this.gravity * 9.8, 0);
     const w = this.wind?.on && this.wind.strength > 0 ? windAt(this.wind, this.time, _w) : null;
     if (w) { _side.crossVectors(w, _up); if (_side.lengthSq() < 1e-8) _side.set(1, 0, 0); _side.normalize(); }
-    const flutter = w ? this.wind.flutter * w.length() * 0.6 : 0;
-    const windHairOnly = !!this.wind?.hairOnly;
+    const flutter = w ? FLUTTER * w.length() * 0.6 : 0;
     // stiffness and damping are tuned per 1/60 s; scale them to this step's length so the pull back to the
     // rest shape (and so how far wind and gravity can push) is the same on 60, 120 or 240 Hz screens
     const r = dt * 60, pull = Math.min(1, this.stiffness * r * r), keep = Math.pow(1 - this.damping, r);
@@ -332,7 +326,7 @@ export class SpringBones {
       // otherwise fold over: the pull back is proportional to the length, so the push is too)
       const k = (dt * dt * len) / REF_LEN;
       c.u.add(vel).addScaledVector(g, k);
-      if (w && (!windHairOnly || c.hair)) {
+      if (w && c.hair) {
         // strands further along a chain move more freely and a little out of step with each other
         const t = this.time, ph = c.phase + c.depth * 0.7;
         _f.copy(w).addScaledVector(_side, flutter * Math.sin(8.3 * t + ph)).addScaledVector(_up, flutter * 0.5 * Math.cos(6.1 * t + ph * 1.3));

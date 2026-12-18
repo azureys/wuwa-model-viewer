@@ -4,12 +4,10 @@ import * as THREE from 'three';
 
 // Shared, scene-wide settings the UI can change live.
 export const toonGlobals = {
-  uOutlineScale: { value: 1.0 },
-  uOutlineOn: { value: 1.0 },
+  uOutlineScale: { value: 1.15 },
   uRimStrength: { value: 0.6 },
   uShadowSoft: { value: 1.0 },
   uShadowDepth: { value: 1.0 }, // 1 = full shadows, 0 = none (lifts the shadow side towards the lit one)
-  uSelfShadow: { value: 0.0 },
   uSpecStrength: { value: 1.0 },
   uSaturation: { value: 1.0 },
   uExposure: { value: 1.0 },
@@ -116,7 +114,6 @@ uniform float uOutlineScale;
 uniform float uRimStrength;
 uniform float uShadowSoft;
 uniform float uShadowDepth;
-uniform float uSelfShadow;
 uniform float uSpecStrength;
 uniform float uSaturation;
 uniform float uExposure;
@@ -275,10 +272,6 @@ void main() {
   for (int i = 0; i < NUM_DIR_LIGHTS; i++) {
     directionalLight = directionalLights[ i ];
     getDirectionalLightInfo(directionalLight, directLight);
-    #if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_DIR_LIGHT_SHADOWS )
-    directionalLightShadow = directionalLightShadows[ i ];
-    if (uSelfShadow > 0.5) directLight.color *= getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] );
-    #endif
     TOON_ACCUM(directLight.direction, directLight.color)
   }
   #pragma unroll_loop_end
@@ -404,7 +397,6 @@ ${vertexCommon}
 attribute vec3 olNormal;
 uniform float uWidth;
 uniform float uOutlineScale;
-uniform float uOutlineOn;
 void main() {
   vUv = uv;
   vHide = hide;
@@ -420,7 +412,7 @@ void main() {
   #include <project_vertex>
   applyPoke(mvPosition);
   vec3 nV = normalize(normalMatrix * objectNormal);
-  float w = uWidth * uOutlineScale * uOutlineOn * vcol.g * 0.0011 * clamp(-mvPosition.z, 0.4, 5.0);
+  float w = uWidth * uOutlineScale * vcol.g * 0.0011 * clamp(-mvPosition.z, 0.4, 5.0);
   mvPosition.xyz += nV * w;
   gl_Position = projectionMatrix * mvPosition;
   // Push the outline's depth back (screen position unchanged) by more than the extrusion, so an
@@ -445,9 +437,8 @@ varying float vHide;
 varying vec3 vNormalV;
 varying vec3 vViewPos;
 varying vec4 vCol;
-uniform float uOutlineOn;
 void main() {
-  if (vHide > 0.5 || uOutlineOn < 0.5) discard;
+  if (vHide > 0.5) discard;
   vec3 c = uUseMap > 0.5 ? texture2D(map, vUv).rgb * uColorTint : uColor;
   gl_FragColor = vec4(c * uExposure, 1.0);
   #include <tonemapping_fragment>
@@ -531,7 +522,6 @@ export function makeOutlineMaterial({ name, ol, map, albedoMap, kind = 0 }) {
       uColorTint: { value: useMap ? tint : new THREE.Color(0.35, 0.3, 0.32) },
       uWidth: { value: width },
       uOutlineScale: toonGlobals.uOutlineScale,
-      uOutlineOn: toonGlobals.uOutlineOn,
       uExposure: toonGlobals.uExposure,
       uKind: { value: kind },
       uPokeKind: toonGlobals.uPokeKind,

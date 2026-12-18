@@ -29,7 +29,7 @@ export const LIGHT_PRESETS = {
   ],
   // Daylight like the game's open world: a bright sky all around (light, cool shadows), a soft sun from
   // above the camera and only a hint of rim. Picking it also lowers the shadow strength (app.js).
-  'Soft daylight': () => [
+  'Daylight': () => [
     newLight('hemisphere', { color: '#eef3ff', groundColor: '#e6dccf', intensity: 0.45 }),
     newLight('ambient', { intensity: 0.8 }),
     newLight('directional', { name: 'Sun', azimuth: 15, elevation: 45, intensity: 1, color: '#fff7ec', castShadow: true, followCamera: true }),
@@ -45,7 +45,7 @@ export const LIGHT_PRESETS = {
   ],
   // Night like the game's open world: a cool blue-violet sky light all around, a soft moon from above the
   // camera and no hard rim; the character stays readable, only a little darker and cooler.
-  'Soft night': () => [
+  'Night': () => [
     newLight('hemisphere', { color: '#a9b4ee', groundColor: '#4b4866', intensity: 0.5 }),
     newLight('ambient', { intensity: 0.7, color: '#b9c0e6' }),
     newLight('directional', { name: 'Moon', azimuth: 20, elevation: 45, intensity: 0.85, color: '#d5ddff', castShadow: true, followCamera: true }),
@@ -56,22 +56,11 @@ export const LIGHT_PRESETS = {
     newLight('directional', { name: 'Key', azimuth: 20, elevation: 30, intensity: 1, castShadow: true, followCamera: true }),
     newLight('directional', { name: 'Rim', azimuth: 160, elevation: 10, intensity: 0.9, color: '#dff4ff', followCamera: true }),
   ],
-  'Backlight': () => [
-    newLight('ambient', { intensity: 0.8 }),
-    newLight('directional', { name: 'Backlight', azimuth: 180, elevation: 30, intensity: 1.6, color: '#fff1d6' }),
-    newLight('point', { name: 'Fill', azimuth: 20, elevation: 10, distance: 2, intensity: 1.5, color: '#9fb8ff' }),
-  ],
   'Sunset': () => [
     newLight('hemisphere', { color: '#ffb27a', groundColor: '#3a2d55', intensity: 0.6 }),
     newLight('ambient', { intensity: 0.7, color: '#d9c6ff' }),
     newLight('directional', { name: 'Sun', azimuth: 70, elevation: 12, intensity: 1.3, color: '#ff9d5c', castShadow: true }),
     newLight('directional', { name: 'Sky', azimuth: 230, elevation: 40, intensity: 0.5, color: '#7d8cff' }),
-  ],
-  'Neon': () => [
-    newLight('ambient', { intensity: 0.55, color: '#b8b0ff' }),
-    newLight('point', { name: 'Magenta', azimuth: 60, elevation: 15, distance: 1.6, intensity: 6, color: '#ff3fb4' }),
-    newLight('point', { name: 'Cyan', azimuth: 280, elevation: 25, distance: 1.6, intensity: 6, color: '#36e2ff' }),
-    newLight('spot', { name: 'Top', azimuth: 0, elevation: 80, distance: 3, intensity: 5, color: '#ffffff', angle: 25 }),
   ],
   'Flat': () => [newLight('ambient', { intensity: 1.4 })],
 };

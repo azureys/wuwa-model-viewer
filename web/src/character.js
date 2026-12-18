@@ -403,7 +403,6 @@ export class Rig {
       mesh.name = s.matRef.name;
       mesh.frustumCulled = false;
       mesh.castShadow = true;
-      mesh.receiveShadow = true;
       mesh.userData.section = { rig: this, sectionId };
       let outline = null;
       if (material.userData.kind !== 3 && material.userData.kind !== 4) {

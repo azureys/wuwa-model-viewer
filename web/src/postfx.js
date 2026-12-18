@@ -16,7 +16,7 @@ export const FX_DEFAULTS = {
   dof: false, dofBlur: 0.5, dofRange: 0.15,
   filter: 'None', filterAmount: 1, contrast: 1, warmth: 0,
   vignette: 0, aberration: 0, grain: 0,
-  smooth: 0, // soften edges (FXAA), 0..1
+  smooth: 1, // soften edges (FXAA), 0..1; always on in the app
 };
 
 // Colour filters, applied in display (sRGB) space after everything else.
