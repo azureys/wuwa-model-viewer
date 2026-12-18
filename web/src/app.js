@@ -63,7 +63,6 @@ function newActor() {
     id: ++actorSeq, root, springs: new SpringBones(), loading: false, gen: 0, place: { x: 0, z: 0, turn: 0 }, box: null, flashT: 0,
     modelId: null, modelName: '', pkg: null, cat: null,
     rig: null, mixer: null, extras: [],   // weapons / props: { kind, entry, pieces: [{ path, name, bone, rig, mixer }], visible, loaded }
-    hiddenProps: new Set(),               // names of props turned off in the Clothes tab
     weapon: null, usesWeapon: false,      // the weapon picked in the top bar; whether the current animation holds one
     animPath: null, clip: null, ribbonPath: null, time: 0, duration: 0, playing: true, loop: true, speed: 1,
     inPlace: false, animFace: true, autoRibbon: true, bindPose: false, posePreset: null,
@@ -145,25 +144,24 @@ async function removeImage(bg) {
   renderTab();
 }
 viewer.setFloor(platform.store.get('floor', 'shadow'));
-const LOOK_DEFAULTS = { outline: 1, outlineOn: true, rim: 0.6, soft: 1, shadow: 1, selfShadow: false, spec: 1, sat: 1, exposure: 1, game: false, renderScale: Math.min(devicePixelRatio, platform.isMobile ? 1.75 : 2), texSize: platform.isMobile ? 1024 : 2048, solid: false };
+// Fixed quality: the sharpest image the viewer can draw (render scale 3×, full-size textures, edges softened).
+const RENDER_SCALE = 3, TEXTURE_SIZE = 4096;
+const LOOK_DEFAULTS = { rim: 0.6, soft: 1, shadow: 1, spec: 1, sat: 1, exposure: 1, game: false };
 const look = Object.assign({ ...LOOK_DEFAULTS }, platform.store.get('look', {}));
 function applyLook() {
-  toonGlobals.uOutlineScale.value = look.outline; toonGlobals.uOutlineOn.value = look.outlineOn ? 1 : 0;
   toonGlobals.uRimStrength.value = look.rim; toonGlobals.uShadowSoft.value = look.soft; toonGlobals.uShadowDepth.value = look.shadow;
-  toonGlobals.uSelfShadow.value = look.selfShadow ? 1 : 0; toonGlobals.uSpecStrength.value = look.spec;
+  toonGlobals.uSpecStrength.value = look.spec;
   toonGlobals.uSaturation.value = look.sat; toonGlobals.uExposure.value = look.exposure;
   setGameShading(look.game);
-  textureSettings.maxSize = look.texSize;
+  textureSettings.maxSize = TEXTURE_SIZE;
   textureSettings.jsDecode = platform.isSafari;
-  document.body.classList.toggle('solid', !!look.solid);
   platform.store.set('look', look);
 }
 applyLook();
 toonGlobals.uMarkShow.value = platform.store.get('tacetMark', true) ? 1 : 0;
-viewer.setRenderScale(look.renderScale);
+viewer.setRenderScale(RENDER_SCALE);
 // photo effects (bloom, depth of field, filters…), all off by default
-// soften edges starts a little on for computers; phones keep the direct (faster) path until it is turned on
-const fx = Object.assign({ ...FX_DEFAULTS, smooth: platform.isMobile ? 0 : 0.35 }, platform.store.get('fx', {}));
+const fx = Object.assign({ ...FX_DEFAULTS }, platform.store.get('fx', {}), { smooth: 1 });
 if (!FILTERS[fx.filter]) fx.filter = 'None';
 function applyFx() { viewer.fx.set(fx); platform.store.set('fx', fx); }
 applyFx();
@@ -518,7 +516,7 @@ async function syncExtras(a = cur()) {
   const base = a.animPath?.split('/').pop().toLowerCase();
   for (const x of a.extras) {
     const match = base ? x.entry.anims.find((p) => p.split('/').pop().toLowerCase() === base) : null;
-    const want = x.kind === 'weapon' ? x === a.weapon && (a.usesWeapon || !!match) : !!match && !a.hiddenProps.has(x.entry.name);
+    const want = x.kind === 'weapon' ? x === a.weapon && (a.usesWeapon || !!match) : !!match;
     if (want && !x.loaded) await loadExtra(x, a);
     x.visible = want;
     const anim = match && want ? await loadAnim(a.pkg, match) : null;
@@ -699,7 +697,7 @@ viewer.onBeforeRender.push((dt) => {
   updateSelRing();
 });
 
-// file names of screenshots: everyone in the picture
+// file names of photos and exports: everyone in the picture
 function sceneName() { return actors.map((a) => a.modelName).join(' + '); }
 function setIcon(btn, name) { btn.replaceChildren(icon(name)); }
 function updatePlayer() {
@@ -819,7 +817,7 @@ function saveModelPrefs(a = cur()) {
   for (const { model, section } of a.rig.allSections()) {
     sections[model.file + '|' + section.name] = { v: section.visible, h: [...section.hidden] };
   }
-  platform.store.set(prefsKey(a), { sections, models: a.rig.models.map((m) => m.visible), weapon: a.weapon ? a.weapon.entry.name : null, hiddenProps: [...a.hiddenProps] });
+  platform.store.set(prefsKey(a), { sections, models: a.rig.models.map((m) => m.visible), weapon: a.weapon ? a.weapon.entry.name : null });
 }
 function restoreModelPrefs(a = cur()) {
   const p = platform.store.get(prefsKey(a), null); if (!p) return;
@@ -829,7 +827,6 @@ function restoreModelPrefs(a = cur()) {
     for (const i of s.h ?? []) setIslandHidden(section, i, true);
   }
   p.models?.forEach((v, i) => a.rig.models[i] && a.rig.setModelVisible(a.rig.models[i], v));
-  a.hiddenProps = new Set(p.hiddenProps ?? []);
 }
 
 // ---------------------------------------------------------------- bottom sheet size & live preview
@@ -1059,13 +1056,12 @@ function renderWind(body) {
   body.append(h('h3', {}, 'Wind'));
   body.append(toggle('Wind', wind.on, (v) => {
     wind.on = v;
+    if (!v) { Object.assign(wind, WIND_DEFAULTS, WIND_UI_DEFAULTS); aimWind(); } // turning it off starts the next wind from the defaults
     if (v) { aimWind(); if (!springs.enabled) { springs.enabled = true; for (const a of actors) a.springs.reset(); toast('Hair and clothes physics turned on'); } }
     renderTab();
   }));
   const set = (k, v) => { wind[k] = v; aimWind(); };
   const wrap = h('div', { class: 'wind' + (wind.on ? '' : ' off') });
-  wrap.append(h('div', { class: 'row' }, h('label', {}, 'Pushes'),
-    chips([[true, 'Hair only'], [false, 'Hair and clothes']], wind.hairOnly !== false, (v) => { wind.hairOnly = v; saveWind(); renderTab(); })));
   // top view: the character in the middle facing you; drag the dot to say where the wind comes from
   const NS = 'http://www.w3.org/2000/svg', R = 40;
   const svg = document.createElementNS(NS, 'svg');
@@ -1103,12 +1099,8 @@ function renderWind(body) {
   wrap.append(h('div', { class: 'wind-top' }, svg, h('div', { class: 'wind-side' }, readout, quick)));
   wrap.append(slider('Up / down', { min: -60, max: 60, step: 5, value: wind.elev, fmt: (v) => (+v > 0 ? `${+v}° ↓` : +v < 0 ? `${-v}° ↑` : 'level'), onInput: (v) => { set('elev', v); readout.textContent = windLabel(); } }));
   wrap.append(slider('Strength', { min: 0, max: 2, value: wind.strength, onInput: (v) => set('strength', v) }));
-  wrap.append(slider('Gusts', { min: 0, max: 1, value: wind.gusts, onInput: (v) => set('gusts', v) }));
-  wrap.append(slider('Flutter', { min: 0, max: 1, value: wind.flutter, onInput: (v) => set('flutter', v) }));
-  wrap.append(slider('Changing direction', { min: 0, max: 1, value: wind.swirl, onInput: (v) => set('swirl', v) }));
   body.append(wrap);
-  body.append(h('p', { class: 'hint' }, 'The direction is relative to the character you are editing when you set it; after that the wind stays put while she turns. "Changing direction" at the top lets it come from anywhere. Moves hair, skirts and ribbons (the parts the physics moves).'));
-  body.append(resetBtn('Reset wind', () => { Object.assign(wind, WIND_DEFAULTS, WIND_UI_DEFAULTS, { on: wind.on }); aimWind(); renderTab(); }));
+  body.append(h('p', { class: 'hint' }, 'Blows on the hair. The direction is relative to the character you are editing when you set it; after that the wind stays put while she turns. Turning the wind off puts it back to the defaults.'));
 }
 function savedPoses() {
   const key = 'poses.' + S.modelId;
@@ -1136,22 +1128,6 @@ function sw(checked, onChange) {
   return h('label', { class: 'switch sm', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', checked, onchange: (e) => onChange(e.target.checked) }), h('span'));
 }
 function renderPartsTab(body) {
-  // objects that come with some of the character's animations (a doll, flowers, a sword…)
-  const props = S.extras.filter((x) => x.kind === 'prop');
-  if (props.length) {
-    body.append(h('h3', {}, 'Props'));
-    body.append(h('p', { class: 'hint' }, 'Objects that appear with some animations. Turn one off to keep it hidden.'));
-    const a = cur();
-    // EKatixiyaQishiMd10011 → Qishi (the character's code name and the model number dropped)
-    const label = (x) => x.entry.name.replace(/Md\d+$/i, '').replace(/^E?[A-Za-z][a-z]+(?=[A-Z])/, '') || x.entry.name;
-    for (const x of props) {
-      body.append(toggle(label(x) + (x.visible ? ' (in this animation)' : ''), !a.hiddenProps.has(x.entry.name), async (v) => {
-        if (v) a.hiddenProps.delete(x.entry.name); else a.hiddenProps.add(x.entry.name);
-        saveModelPrefs(a); await syncExtras(a); setTime(a.time, a); renderTab();
-      }));
-    }
-    body.append(h('h3', {}, 'Clothes'));
-  }
   body.append(h('div', { class: 'grid3' },
     h('button', { class: 'btn' + (S.cutMode ? ' on' : ''), onclick: () => { setCutMode(!S.cutMode); renderTab(); } }, S.cutMode ? '✂ On' : '✂ Scissors'),
     h('button', { class: 'btn', onclick: () => { const c = cutHistory.pop(); if (c) { setIslandHidden(c.section, c.island, false); saveModelPrefs(c.actor); renderTab(); } } }, '↶ Undo'),
@@ -1226,7 +1202,7 @@ function savePrefsFace() {
 
 // ---- Lights
 // Light presets that also set how strong and soft the shadows are; every other preset puts them back.
-const PRESET_LOOK = { 'Soft daylight': { shadow: 0.45, soft: 2.2, rim: 0.3 }, 'Soft night': { shadow: 0.45, soft: 2.2, rim: 0.2 }, 'Soft sunset': { shadow: 0.6, soft: 2, rim: 0.35 } };
+const PRESET_LOOK = { Daylight: { shadow: 0.45, soft: 2.2, rim: 0.3 }, Night: { shadow: 0.45, soft: 2.2, rim: 0.2 }, 'Soft sunset': { shadow: 0.6, soft: 2, rim: 0.35 } };
 function pickLightPreset(n) {
   viewer.setLights(LIGHT_PRESETS[n]());
   const was = look.presetLook;
@@ -1297,21 +1273,8 @@ function renderSceneTab(body) {
   body.append(h('h3', {}, 'Floor'));
   body.append(chips([['shadow', 'Shadow only'], ['disc', 'Platform'], ['grid', 'Grid'], ['none', 'None']], viewer.floorMode, (v) => { viewer.setFloor(v); platform.store.set('floor', v); renderTab(); }));
   if (viewer.floorMode === 'disc') body.append(h('div', { class: 'row' }, h('label', {}, 'Platform color'), h('input', { type: 'color', value: viewer.floorColor, oninput: (e) => viewer.setFloor('disc', e.target.value) })));
-  body.append(h('h3', {}, 'Screenshot'));
-  body.append(h('button', { class: 'btn wide', style: { marginBottom: '6px' }, onclick: () => enterPhoto() }, icon('camera'), 'Photo mode (framing, timer, backgrounds)'));
-  body.append(h('div', { class: 'grid3' },
-    h('button', { class: 'btn', onclick: () => shot({}) }, '📷 Normal'),
-    h('button', { class: 'btn', onclick: () => shot({ scale: 2 }) }, '📷 High (2×)'),
-    h('button', { class: 'btn', onclick: () => shot({ transparent: true, scale: 2 }) }, '📷 Transparent')));
 }
 const swatch = (name) => h('i', { class: 'swatch', style: { background: backgroundThumb(name) } });
-function shot(opts) {
-  pose.markers.visible && (pose.markers.visible = false);
-  const helperVis = pose.gizmoHelper.visible; pose.gizmoHelper.visible = false;
-  const url = viewer.screenshot(opts);
-  pose.gizmoHelper.visible = helperVis; pose.markers.visible = pose.active;
-  platform.saveFile(`${(sceneName() || 'screenshot').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.png`, url, 'image/png');
-}
 $('#btnResetView').onclick = () => { if (!avatar.active && !pose.gizmo.dragging) viewer.controls.enabled = true; viewer.viewPreset('front', true); };
 $('#btnHideUi').onclick = () => {
   const on = document.body.classList.toggle('ui-hidden');
@@ -1332,7 +1295,7 @@ function captureForAR() {
   const loop = playing.length ? Math.min(AR_MAX_SECONDS, Math.max(...playing.map((a) => a.duration / (a.speed || 1)))) : 0;
   const frames = Math.max(1, Math.round(loop * AR_FPS) + (loop ? 1 : 0));
   const saved = actors.map((a) => ({ a, time: a.time }));
-  const cap = beginCapture(viewer.world, { outline: look.outlineOn ? look.outline : 0 });
+  const cap = beginCapture(viewer.world, { outline: toonGlobals.uOutlineScale.value });
   viewer.renderer.setAnimationLoop(null); // the viewer stands still while we step the scene ourselves
   try {
     if (frames > 1) for (const a of playing) { setTime(0, a); a.springs.reset(); }
@@ -1414,34 +1377,22 @@ $('#titlePill').onclick = () => openLibrary();
 
 // ---- Look
 function renderLookTab(body) {
-  body.append(h('h3', {}, 'Interface'));
-  body.append(toggle('Reduce transparency (faster on older phones)', !!look.solid, (v) => { look.solid = v; applyLook(); }));
-  body.append(h('h3', {}, 'Outline'));
-  body.append(toggle('Show outline', look.outlineOn, (v) => { look.outlineOn = v; applyLook(); }));
-  body.append(slider('Outline width', { min: 0, max: 4, value: look.outline, onInput: (v) => { look.outline = v; applyLook(); } }));
   body.append(h('h3', {}, 'Shading'));
   body.append(toggle('Game shading (beta)', !!look.game, (v) => { look.game = v; applyLook(); }));
   body.append(h('p', { class: 'hint' }, "Closer to the game: shadow colours from the character's ramp map and face shadows from its SDF map. The first directional light is the main light (its direction, colour and intensity shape the shading); ambient lights colour the shadows; every other light adds its own light and rim. The specular slider doesn't apply."));
   body.append(resetBtn('Reset shading and color', () => {
-    for (const k of ['outline', 'outlineOn', 'rim', 'soft', 'shadow', 'selfShadow', 'spec', 'sat', 'exposure']) look[k] = LOOK_DEFAULTS[k];
+    for (const k of ['rim', 'soft', 'shadow', 'spec', 'sat', 'exposure']) look[k] = LOOK_DEFAULTS[k];
     applyLook(); renderTab(); toast('Shading and color back to default');
   }));
   body.append(slider('Shadow strength', { min: 0, max: 1, value: look.shadow, fmt: (v) => `${Math.round(v * 100)}%`, onInput: (v) => { look.shadow = v; applyLook(); } }));
   body.append(slider('Shadow softness', { min: 0.1, max: 5, value: look.soft, onInput: (v) => { look.soft = v; applyLook(); } }));
   body.append(slider('Rim light', { min: 0, max: 3, value: look.rim, onInput: (v) => { look.rim = v; applyLook(); } }));
   body.append(slider('Specular highlights', { min: 0, max: 3, value: look.spec, onInput: (v) => { look.spec = v; applyLook(); } }));
-  body.append(toggle('Cast shadows on the character', look.selfShadow, (v) => { look.selfShadow = v; applyLook(); }));
   body.append(h('h3', {}, 'Color'));
   body.append(slider('Exposure', { min: 0.3, max: 2, value: look.exposure, onInput: (v) => { look.exposure = v; applyLook(); } }));
   body.append(slider('Saturation', { min: 0, max: 2, value: look.sat, onInput: (v) => { look.sat = v; applyLook(); } }));
   renderEffects(body);
-  body.append(h('h3', {}, 'Performance'));
-  body.append(slider('Soften edges', { min: 0, max: 1, value: fx.smooth, fmt: (v) => (+v ? `${Math.round(v * 100)}%` : 'off'), onInput: (v) => { fx.smooth = v; applyFx(); } }));
-  body.append(h('p', { class: 'hint' }, 'Smooths jagged edges (see-through hair, thin outlines, the character seen from far away) without blurring the textures. For the cleanest result raise the render scale instead (heavier).'));
-  body.append(slider('Render scale', { min: 0.5, max: 3, step: 0.25, value: look.renderScale, onInput: (v) => { look.renderScale = v; viewer.setRenderScale(v); applyLook(); }, fmt: (v) => `${(+v).toFixed(2)}×` }));
-  body.append(h('div', { class: 'row' }, h('label', {}, 'Texture quality'), h('select', { class: 'full', style: { flex: '1' }, onchange: (e) => { look.texSize = +e.target.value; applyLook(); toast('Applies next time you open the model'); } },
-    [[512, 'Low (512)'], [1024, 'Medium (1024)'], [2048, 'High (2048)'], [4096, 'Maximum']].map(([v, l]) => h('option', { value: String(v), selected: v === look.texSize }, l)))));
-  body.append(resetBtn('Reset look', () => { const keep = { renderScale: look.renderScale, texSize: look.texSize, solid: look.solid }; Object.assign(look, LOOK_DEFAULTS, keep); applyLook(); renderTab(); }));
+  body.append(resetBtn('Reset look', () => { Object.assign(look, LOOK_DEFAULTS); applyLook(); renderTab(); }));
 }
 
 // Photo effects: shown in the Look tab. Each effect redraws the panel so its sliders appear / hide.
@@ -1452,8 +1403,6 @@ function renderEffects(body) {
   body.append(toggle('Bloom (soft glow)', fx.bloom, set('bloom', true)));
   if (fx.bloom) {
     body.append(slider('Glow strength', { min: 0, max: 2, value: fx.bloomStrength, onInput: set('bloomStrength') }));
-    body.append(slider('Glow threshold', { min: 0, max: 1.5, value: fx.bloomThreshold, onInput: set('bloomThreshold') }));
-    body.append(slider('Glow size', { min: 0, max: 1, value: fx.bloomRadius, onInput: set('bloomRadius') }));
   }
   body.append(toggle('Depth of field (blur background)', fx.dof, set('dof', true)));
   if (fx.dof) {
@@ -1466,10 +1415,6 @@ function renderEffects(body) {
   if (fx.filter !== 'None') body.append(slider('Filter strength', { min: 0, max: 1, value: fx.filterAmount, onInput: set('filterAmount') }));
   body.append(slider('Contrast', { min: 0.6, max: 1.5, value: fx.contrast, onInput: set('contrast') }));
   body.append(slider('Warmth', { min: -1, max: 1, value: fx.warmth, onInput: set('warmth') }));
-  body.append(h('h3', {}, 'Lens'));
-  body.append(slider('Vignette', { min: 0, max: 1, value: fx.vignette, onInput: set('vignette') }));
-  body.append(slider('Chromatic aberration', { min: 0, max: 1, value: fx.aberration, onInput: set('aberration') }));
-  body.append(slider('Film grain', { min: 0, max: 1, value: fx.grain, onInput: set('grain') }));
   body.append(resetBtn('Turn off all effects', () => { Object.assign(fx, FX_DEFAULTS); applyFx(); renderTab(); }));
 }
 
@@ -1912,7 +1857,7 @@ addEventListener('resize', () => { if (photo.on) layoutFrame(); });
 // ---------------------------------------------------------------- dataset templates (photo mode)
 // A template is a list of shots composed in photo mode. "Generate" renders every shot for the open
 // character and saves a zip of the PNG images (training sets; captions are left to a tagging tool).
-const LOOK_SHOT_KEYS = ['outline', 'outlineOn', 'rim', 'soft', 'shadow', 'selfShadow', 'spec', 'sat', 'exposure', 'game'];
+const LOOK_SHOT_KEYS = ['rim', 'soft', 'shadow', 'spec', 'sat', 'exposure', 'game'];
 const ds = {
   open: false, busy: false, cancel: false,
   all: platform.store.get('datasets', null) ?? [DS.emptyTemplate('My dataset')],
