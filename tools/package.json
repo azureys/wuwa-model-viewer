@@ -11,6 +11,7 @@
   "license": "ISC",
   "dependencies": {
     "fflate": "^0.8.2",
+    "sharp": "^0.33.5",
     "three": "^0.170.0"
   }
 }

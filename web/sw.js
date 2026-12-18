@@ -53,6 +53,18 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return; // encore.moe etc. go to the network
+  // 360° environments: kept in their own cache, which survives app updates (they never change)
+  if (url.pathname.includes('/envs/') && !url.pathname.endsWith('_t.jpg')) {
+    e.respondWith((async () => {
+      const cache = await caches.open('wuwa-envs');
+      const hit = await cache.match(req, { ignoreSearch: true });
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.ok) cache.put(req, res.clone());
+      return res;
+    })());
+    return;
+  }
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
     const hit = await cache.match(req, { ignoreSearch: true }) ?? (req.mode === 'navigate' ? await cache.match('./') : undefined);

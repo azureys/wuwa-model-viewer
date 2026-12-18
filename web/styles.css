@@ -167,6 +167,7 @@ input[type=color] { width: 40px; height: 32px; border: 1px solid var(--line); bo
 .card .head { display: flex; align-items: center; gap: 8px; }
 .card .head .grow { flex: 1; font-weight: 600; }
 .hint { color: var(--muted); font-size: 12.5px; margin: 6px 0; }
+.hint a { color: var(--accent); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
 .grid2 .btn, .grid3 .btn { padding: 9px 4px; font-size: 13px; }
@@ -240,6 +241,13 @@ input[type=color] { width: 40px; height: 32px; border: 1px solid var(--line); bo
 .dropmenu { max-height: 60vh; overflow-y: auto; }
 .dropmenu button.on { background: var(--on); }
 .swatch { width: 22px; height: 22px; border-radius: 7px; border: 1px solid rgba(255,255,255,.25); display: block; flex: none; background-size: cover; }
+/* 360° places in the Scene tab: the photo is the button */
+.envgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin: 4px 0 12px; }
+.envtile { position: relative; aspect-ratio: 2 / 1; border-radius: 12px; border: 1px solid var(--line); overflow: hidden; background-size: cover; padding: 0; box-shadow: inset 0 0 0 1px rgba(255,255,255,.04); transition: transform .12s, border-color .15s; }
+.envtile span { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 8px 5px; font-size: 12px; text-align: left; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.6)); text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+.envtile:active { transform: scale(.97); }
+.envtile.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.envtile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* character picker */
 .roster { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; margin-top: 12px; }

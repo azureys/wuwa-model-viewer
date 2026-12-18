@@ -2,7 +2,8 @@
 // and updates itself whenever any file in web/ changes.   usage: node tools/gen-sw.mjs [webDir]
 import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node:crypto';
 const web = process.argv[2] ?? new URL('../web', import.meta.url).pathname;
-const skip = (rel) => rel === 'sw.js' || rel.startsWith('models/') || rel.endsWith('.LICENSE') || rel.endsWith('.md');
+// the big environment pictures are cached when first used (sw.js), only their thumbnails are precached
+const skip = (rel) => rel === 'sw.js' || rel.startsWith('models/') || (rel.startsWith('envs/') && !rel.endsWith('_t.jpg')) || rel.endsWith('.LICENSE') || rel.endsWith('.md');
 const walk = (d, b = '') => fs.readdirSync(d, { withFileTypes: true }).sort((x, y) => x.name.localeCompare(y.name))
   .flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name), b + e.name + '/') : [b + e.name]);
 const files = walk(web).filter((f) => !skip(f));

@@ -4,12 +4,16 @@
 //   none:   transparent (the page shows a checkerboard, screenshots keep the alpha)
 //   image:  a picture the user added (userbgs.js), e.g. a screenshot from the game's photo mode, shown
 //           filling the screen (cropped, never stretched)
+//   env:    a 360° photo from Poly Haven (environments.js), seen from the camera: it turns as the camera
+//           orbits, can be blurred, turned and brightened, and can be projected onto the ground so the
+//           character stands on it
 //
 // Animated scenes are cheap on phones: the shader is rendered into a low-resolution target (longest side at
 // most BG_MAX_SIZE px) at most BG_FPS times a second, and that image is stretched over the screen behind the
 // model. The scenes are soft (gradients, fog, glows), so the lower resolution is not visible. Screenshots
 // render the background once more at full resolution.
 import * as THREE from 'three';
+import { ENVIRONMENTS, ENV_SITE } from './environments.js';
 
 const BG_MAX_SIZE = 1280;
 const BG_FPS = 30;
@@ -351,116 +355,6 @@ vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
 }`;
 
 // Rainy night: a blurred neon city through the rain, lights breathing and thin streaks falling.
-SCENES.rain = /* glsl */`
-vec3 city(vec2 p, float scale, float t, float seed, float density) {
-  vec2 g = p * scale + vec2(t * 0.015 * scale, 0.0);
-  vec2 id = floor(g), f = fract(g) - 0.5;
-  float h = hash(id + seed);
-  if (h > density) return vec3(0.0);
-  vec2 o = (vec2(hash(id + seed + 1.0), hash(id + seed + 2.0)) - 0.5) * 0.3;
-  float r = 0.17 + 0.14 * hash(id + seed + 3.0);
-  float d = length(f - o);
-  float disc = smoothstep(r, r - 0.06, d) * (0.75 + 0.25 * smoothstep(0.0, r, d));
-  float k = hash(id + seed + 4.0);
-  vec3 c = k < 0.3 ? vec3(1.0, 0.30, 0.65) : k < 0.55 ? vec3(0.25, 0.85, 1.0) : k < 0.8 ? vec3(1.0, 0.70, 0.30) : vec3(0.60, 0.40, 1.0);
-  return c * disc * (0.7 + 0.3 * sin(t * 0.6 + h * 40.0));
-}
-float rain(vec2 p, float scale, float speed, float t, float seed) {
-  vec2 q = rot(0.12) * p;
-  vec2 g = vec2(q.x * scale, q.y * scale * 0.08 + t * speed);
-  float col = floor(g.x);
-  float h = hash(vec2(col, seed));
-  float y = fract(g.y + h * 10.0);
-  float streak = smoothstep(0.0, 0.05, y) * smoothstep(0.35, 0.05, y);
-  float x = abs(fract(g.x) - 0.5 - (h - 0.5) * 0.6);
-  return streak * smoothstep(0.12, 0.0, x) * step(0.4, h);
-}
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec3 col = mix(vec3(0.10, 0.05, 0.14), vec3(0.02, 0.025, 0.07), smoothstep(0.0, 1.0, uv.y));
-  float low = smoothstep(0.9, 0.2, uv.y);
-  col += city(p, 4.0, t, 1.0, 0.5) * 0.30 * low;
-  col += city(p + 3.0, 7.0, t * 1.3, 5.0, 0.45) * 0.22 * low;
-  col += city(p + 7.0, 2.2, t * 0.7, 9.0, 0.35) * 0.18 * smoothstep(1.0, 0.3, uv.y);
-  col += vec3(0.35, 0.15, 0.45) * smoothstep(0.5, 0.0, uv.y) * 0.25;
-  float mist = fbm(vec2(p.x * 1.5 - t * 0.02, uv.y * 3.0));
-  col += vec3(0.15, 0.12, 0.25) * mist * 0.25;
-  float r = rain(p, 60.0, 2.6, t, 1.0) * 0.10 + rain(p + 0.3, 110.0, 3.6, t, 2.0) * 0.07 + rain(p + 0.7, 30.0, 1.9, t, 3.0) * 0.12;
-  col += vec3(0.75, 0.80, 1.0) * r;
-  return col * vignette(uv, 0.45);
-}`;
-
-// Snowfall: a quiet winter night, snowy hills under a pale glow, flakes drifting down in three depths.
-SCENES.snow = /* glsl */`
-float flakes(vec2 sp, float scale, float speed, float t, float seed, float size, float blur, float density) {
-  vec2 g = sp * scale + vec2(sin(t * 0.2 + seed) * 0.4, t * speed);
-  vec2 id = floor(g), f = fract(g) - 0.5;
-  float h = hash(id + seed);
-  if (h > density) return 0.0;
-  vec2 o = (vec2(hash(id + seed + 1.0), hash(id + seed + 2.0)) - 0.5) * 0.45;
-  o.x += sin(t * (0.6 + h) + h * 40.0) * 0.12;
-  float d = length(f - o);
-  float s = size * (0.6 + 0.4 * hash(id + seed + 3.0));
-  return smoothstep(s, s * (1.0 - blur), d);
-}
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec3 col = mix(vec3(0.36, 0.46, 0.64), vec3(0.03, 0.06, 0.15), smoothstep(0.1, 0.95, uv.y));
-  col += vec3(0.6, 0.65, 0.8) * exp(-dot(p - vec2(-0.1, 0.32), p - vec2(-0.1, 0.32)) * 6.0) * 0.18;
-  vec2 sp = uv * vec2(aspect, 1.0);
-  col += stars(sp, 100.0, 0.15, t) * 0.35 * smoothstep(0.55, 0.9, uv.y);
-  float h1 = 0.27 + 0.06 * sin(p.x * 2.1 + 0.7) + 0.04 * fbm(vec2(p.x * 2.0, 1.0));
-  col = mix(col, vec3(0.42, 0.50, 0.66), smoothstep(h1 + 0.004, h1 - 0.004, uv.y) * 0.85);
-  float h2 = 0.15 + 0.05 * sin(p.x * 3.1 + 2.0) + 0.03 * fbm(vec2(p.x * 3.0, 4.0));
-  col = mix(col, vec3(0.62, 0.70, 0.84) - vec3(0.15) * smoothstep(h2, 0.0, uv.y), smoothstep(h2 + 0.004, h2 - 0.004, uv.y));
-  float mist = fbm(vec2(p.x * 1.3 + t * 0.015, uv.y * 3.0));
-  col += vec3(0.5, 0.55, 0.7) * mist * smoothstep(0.5, 0.1, uv.y) * 0.12;
-  float s = flakes(sp + 3.0, 22.0, 0.55, t, 1.0, 0.09, 0.4, 0.5) * 0.45
-          + flakes(sp + 1.0, 11.0, 0.42, t, 5.0, 0.11, 0.45, 0.45) * 0.75
-          + flakes(sp, 5.0, 0.3, t, 9.0, 0.09, 0.75, 0.3) * 0.7;
-  col = mix(col, vec3(0.95, 0.97, 1.0), clamp(s, 0.0, 1.0));
-  return col * vignette(uv, 0.35);
-}`;
-
-// Deep sea: sunbeams swaying down through teal water, rippling caustics, rising bubbles and drifting motes.
-SCENES.deepsea = /* glsl */`
-vec3 bubbles(vec2 sp, float scale, float speed, float t, float seed, float size, float density) {
-  vec2 g = sp * scale + vec2(0.0, -t * speed);
-  vec2 id = floor(g), f = fract(g) - 0.5;
-  float h = hash(id + seed);
-  if (h > density) return vec3(0.0);
-  vec2 o = (vec2(hash(id + seed + 1.0), hash(id + seed + 2.0)) - 0.5) * 0.4;
-  o.x += sin(t * 2.0 + h * 40.0) * 0.06;
-  float r = size * (0.5 + 0.5 * hash(id + seed + 3.0));
-  vec2 q = f - o;
-  float d = length(q);
-  float ring = smoothstep(r, r - 0.02, d) * (0.25 + 0.75 * smoothstep(r * 0.55, r, d));
-  float hi = smoothstep(r * 0.35, 0.0, length(q - vec2(-0.35, 0.35) * r));
-  return vec3(0.75, 0.95, 1.0) * (ring * 0.5 + hi * 0.8);
-}
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec3 col = mix(vec3(0.005, 0.04, 0.10), vec3(0.06, 0.38, 0.50), smoothstep(0.0, 1.0, uv.y));
-  col = mix(col, vec3(0.30, 0.75, 0.80), smoothstep(0.8, 1.0, uv.y) * 0.5);
-  // sunbeams fanning out from above the screen
-  vec2 src = vec2(0.1, 1.1);
-  float ang = atan(p.x - src.x, src.y - p.y);
-  float beams = pow(noise(vec2(ang * 9.0 + sin(t * 0.15) * 0.4, t * 0.1)), 2.5) * 0.7 + pow(noise(vec2(ang * 23.0 - t * 0.05, 4.0)), 3.0) * 0.5;
-  col += vec3(0.45, 0.85, 0.85) * beams * smoothstep(-0.1, 0.9, uv.y) * 0.32;
-  // caustics shimmering near the surface
-  vec2 cp = p * 6.0;
-  float c1 = noise(cp + vec2(t * 0.35, t * 0.2));
-  float c2 = noise(cp * 1.7 - vec2(t * 0.25, -t * 0.3) + 5.0);
-  float caus = pow(1.0 - abs(c1 - c2), 14.0);
-  col += vec3(0.5, 0.95, 0.95) * caus * smoothstep(0.6, 1.0, uv.y) * 0.12;
-  vec2 sp = uv * vec2(aspect, 1.0);
-  // drifting motes
-  vec2 mp = sp * 30.0 + vec2(t * 0.15, t * 0.08);
-  vec2 mid = floor(mp), mf = fract(mp) - 0.5;
-  float mh = hash(mid + 7.0);
-  if (mh < 0.12) col += vec3(0.7, 0.95, 1.0) * smoothstep(0.15, 0.0, length(mf)) * 0.25 * (0.5 + 0.5 * sin(t + mh * 50.0));
-  col += bubbles(sp + 2.0, 14.0, 0.9, t, 3.0, 0.16, 0.12) * 0.5;
-  col += bubbles(sp, 7.0, 0.6, t, 8.0, 0.14, 0.1) * 0.7;
-  return col * vignette(uv, 0.4);
-}`;
-
 // ---------------------------------------------------------------- more scenes
 // Soft sky: a clean blue gradient with faint drifting wisps (good plain background for datasets).
 SCENES.softsky = /* glsl */`
@@ -494,183 +388,6 @@ vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
 }`;
 
 // Sunset: low sun over dark hills, warm sky into violet, clouds lit from below.
-SCENES.sunset = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  float y = uv.y, hy = 0.3;
-  vec3 sky = mix(vec3(1.0, 0.58, 0.26), vec3(0.93, 0.40, 0.45), smoothstep(hy, hy + 0.25, y));
-  sky = mix(sky, vec3(0.27, 0.18, 0.42), smoothstep(hy + 0.2, 1.0, y));
-  vec2 d = p - vec2(0.24, hy + 0.06 - 0.5);
-  float r = length(d);
-  sky += vec3(1.0, 0.72, 0.38) * exp(-r * r * 14.0) * 0.55;
-  sky = mix(sky, vec3(1.0, 0.93, 0.72), smoothstep(0.072, 0.066, r));
-  float c = fbm(vec2(p.x * 1.6 + t * 0.008, y * 7.0));
-  float cm = smoothstep(0.55, 0.75, c) * smoothstep(hy + 0.06, hy + 0.25, y) * smoothstep(0.95, 0.6, y);
-  vec3 cc = mix(vec3(0.50, 0.24, 0.36), vec3(1.0, 0.62, 0.45), smoothstep(0.55, 0.0, r));
-  sky = mix(sky, cc, cm * 0.75);
-  float h = hy + 0.035 * fbm(vec2(p.x * 3.0, 1.0)) + 0.025 * sin(p.x * 2.3) - 0.02;
-  vec3 ground = mix(vec3(0.10, 0.06, 0.14), vec3(0.24, 0.13, 0.22), smoothstep(0.0, h, y));
-  vec3 col = mix(ground, sky, smoothstep(h - 0.003, h + 0.003, y));
-  return col * vignette(uv, 0.3);
-}`;
-
-// Clear day: blue sky, drifting fluffy clouds and the glow of the sun.
-SCENES.clearsky = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec3 col = mix(vec3(0.64, 0.81, 0.97), vec3(0.18, 0.45, 0.85), smoothstep(0.0, 1.0, uv.y));
-  float sd = length(p - vec2(0.55, 0.38));
-  col += vec3(1.0, 0.95, 0.80) * exp(-sd * sd * 10.0) * 0.35;
-  vec2 q = vec2(p.x * 1.2 + t * 0.012, p.y * 2.1) * 2.0;
-  float c = fbm5(q);
-  float m = smoothstep(0.52, 0.72, c + 0.2 * (uv.y - 0.5));
-  float shade = fbm(q + vec2(0.0, 0.35));
-  vec3 cloud = mix(vec3(0.74, 0.80, 0.90), vec3(1.0), smoothstep(0.35, 0.7, c - shade * 0.35 + 0.25));
-  return mix(col, cloud, m * 0.92);
-}`;
-
-// Beach: sky, a glittering sea and sand with waves washing up.
-SCENES.beach = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  float y = uv.y, horizon = 0.46;
-  float shore = 0.24 + 0.015 * sin(p.x * 6.0 + t * 0.6) + 0.01 * sin(p.x * 13.0 - t * 0.9);
-  vec3 sky = mix(vec3(0.76, 0.88, 0.98), vec3(0.30, 0.58, 0.92), smoothstep(horizon, 1.0, y));
-  float c = fbm(vec2(p.x * 1.2 + t * 0.01, y * 4.0) * 1.8);
-  sky = mix(sky, vec3(1.0), smoothstep(0.6, 0.8, c) * 0.5 * smoothstep(horizon + 0.05, 0.8, y));
-  vec3 sea = mix(vec3(0.12, 0.62, 0.72), vec3(0.14, 0.38, 0.66), smoothstep(shore, horizon, y));
-  sea += vec3(1.0) * pow(noise(vec2(p.x * 70.0, y * 220.0 + t * 2.0)), 14.0) * smoothstep(shore, horizon, y) * 0.9;
-  vec3 sand = mix(vec3(0.85, 0.74, 0.56), vec3(0.94, 0.86, 0.69), smoothstep(0.0, 0.24, y));
-  sand *= 0.95 + 0.05 * noise(uv * vec2(320.0, 220.0));
-  sand = mix(sand, sand * 0.82, smoothstep(shore - 0.05, shore, y));
-  vec3 col = mix(sand, sea, smoothstep(shore - 0.002, shore + 0.002, y));
-  col = mix(col, sky, smoothstep(horizon - 0.0015, horizon + 0.0015, y));
-  col = mix(col, vec3(0.97), smoothstep(0.012, 0.0, abs(y - shore)) * 0.85);
-  return col;
-}`;
-
-// Forest: layers of trees fading into green mist, light shafts from the canopy.
-SCENES.forest = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec3 col = mix(vec3(0.58, 0.70, 0.56), vec3(0.85, 0.92, 0.78), smoothstep(0.15, 1.0, uv.y));
-  for (int i = 0; i < 3; i++) {
-    float d = float(i);
-    float scale = 2.5 + d * 2.5;
-    float x = p.x * scale + d * 3.1;
-    float id = floor(x), fx = fract(x) - 0.5;
-    float w = 0.06 + 0.05 * hash(vec2(id, d));
-    float trunk = smoothstep(w, w * 0.6, abs(fx + (hash(vec2(id, d + 7.0)) - 0.5) * 0.5)) * step(0.25, hash(vec2(id, d + 3.0)));
-    // clumps of leaves in the upper part, with gaps of misty sky between them
-    float canopy = smoothstep(0.5, 0.64, fbm(vec2(x * 0.8, uv.y * 3.0 + d * 2.0) + d * 4.0)) * smoothstep(0.42, 0.85, uv.y);
-    float m = clamp(max(trunk, canopy), 0.0, 1.0);
-    vec3 lc = mix(vec3(0.42, 0.53, 0.42), vec3(0.06, 0.12, 0.07), (d + 1.0) / 3.0);
-    col = mix(col, lc, m * (0.55 + 0.2 * d));
-  }
-  float ground = smoothstep(0.14, 0.0, uv.y);
-  col = mix(col, vec3(0.08, 0.12, 0.06), ground * 0.8);
-  vec2 rp = rot(0.35) * (p - vec2(-0.6, 0.6));
-  float rays = pow(noise(vec2(rp.x * 9.0 + t * 0.05, 0.5)), 3.0) * smoothstep(-1.2, 0.0, rp.y) * smoothstep(0.2, 0.9, uv.y + 0.3);
-  col += vec3(1.0, 0.95, 0.75) * rays * 0.35;
-  return col * vignette(uv, 0.35);
-}`;
-
-// City night: two layers of skyline with lit windows, a violet sky and street-light bokeh.
-SCENES.citynight = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec3 col = mix(vec3(0.22, 0.11, 0.30), vec3(0.04, 0.04, 0.12), smoothstep(0.2, 1.0, uv.y));
-  col += stars(uv * vec2(aspect, 1.0), 90.0, 0.12, t) * 0.35 * smoothstep(0.5, 0.9, uv.y);
-  for (int k = 0; k < 2; k++) {
-    float fk = float(k);
-    float x = uv.x * aspect * (7.0 + fk * 5.0) + fk * 13.0;
-    float id = floor(x), fx = fract(x);
-    float hgt = (0.32 + 0.38 * hash(vec2(id, fk))) * (1.0 - fk * 0.35);
-    float inB = step(uv.y, hgt) * step(0.05, fx) * step(fx, 0.95);
-    float cx = floor(fx * 4.0), cy = floor(uv.y * (46.0 - fk * 12.0));
-    vec2 wf = vec2(fract(fx * 4.0), fract(uv.y * (46.0 - fk * 12.0)));
-    float lit = step(0.55, hash(vec2(id * 7.0 + cx, cy + fk * 31.0)));
-    lit *= 0.75 + 0.25 * sin(t * 0.5 + hash(vec2(cx, cy)) * 40.0);
-    float win = step(0.25, wf.x) * step(wf.x, 0.75) * step(0.3, wf.y) * step(wf.y, 0.8) * lit * step(uv.y, hgt - 0.01);
-    vec3 bcol = mix(vec3(0.12, 0.10, 0.22), vec3(0.04, 0.04, 0.08), fk);
-    col = mix(col, bcol + win * vec3(1.0, 0.78, 0.42) * (0.45 + 0.35 * fk), inB);
-  }
-  vec2 g = p * 5.0 + vec2(t * 0.03, 0.0);
-  vec2 id2 = floor(g), f2 = fract(g) - 0.5;
-  float h2 = hash(id2);
-  vec3 bc = mix(vec3(1.0, 0.55, 0.25), vec3(0.4, 0.6, 1.0), step(0.5, hash(id2 + 3.3)));
-  col += bc * smoothstep(0.32, 0.25, length(f2)) * step(h2, 0.18) * smoothstep(0.35, 0.0, uv.y) * 0.35;
-  return col;
-}`;
-
-// Synthwave: a striped retro sun over a scrolling neon grid.
-SCENES.synthwave = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  float hz = 0.42;
-  vec3 col = mix(vec3(0.95, 0.35, 0.55), vec3(0.12, 0.04, 0.28), smoothstep(hz, 1.0, uv.y));
-  col += stars(uv * vec2(aspect, 1.0), 80.0, 0.12, t) * 0.5 * smoothstep(0.6, 1.0, uv.y);
-  vec2 sc = p - vec2(0.0, 0.13);
-  float r = length(sc);
-  vec3 sun = mix(vec3(1.0, 0.25, 0.55), vec3(1.0, 0.88, 0.35), smoothstep(-0.2, 0.2, sc.y));
-  float stripes = step(0.0, sc.y) + step(0.35, fract(sc.y * 22.0 + t * 0.3)) * step(sc.y, 0.0);
-  col = mix(col, sun, smoothstep(0.235, 0.23, r) * clamp(stripes, 0.0, 1.0) * step(hz, uv.y));
-  col += vec3(1.0, 0.4, 0.6) * exp(-r * r * 6.0) * 0.25;
-  if (uv.y < hz) {
-    float z = 0.25 / max(hz - uv.y, 0.002);
-    vec2 gp = vec2(p.x * z, z + t * 0.8);
-    vec2 gl = abs(fract(gp) - 0.5);
-    float line = max(smoothstep(0.03 * z, 0.0, gl.x * 1.0), smoothstep(0.04 * z, 0.0, gl.y));
-    vec3 floorC = vec3(0.08, 0.02, 0.16);
-    col = floorC + vec3(1.0, 0.25, 0.85) * line * smoothstep(40.0, 2.0, z);
-    col += vec3(0.9, 0.3, 0.7) * smoothstep(hz - 0.08, hz, uv.y) * 0.35;
-  }
-  return col;
-}`;
-
-// Autumn: a warm blurred woodland with leaves tumbling down.
-SCENES.autumn = /* glsl */`
-vec3 leafLayer(vec2 p, float scale, float t, float seed, out float a) {
-  vec2 g = p * scale;
-  g.y += t * (0.22 + 0.1 * seed);
-  g.x += sin(t * 0.6 + g.y * 0.8 + seed) * 0.4;
-  vec2 id = floor(g), f = fract(g) - 0.5;
-  float h = hash(id + seed);
-  f -= (vec2(hash(id + seed + 1.3), hash(id + seed + 2.7)) - 0.5) * 0.5;
-  f = rot(t * (0.6 + h) * 2.0 + h * 20.0) * f;
-  float d = length(f * vec2(1.0 / 0.13, 1.0 / 0.065));
-  a = smoothstep(1.1, 0.85, d) * step(h, 0.35);
-  return mix(vec3(0.80, 0.22, 0.07), vec3(0.96, 0.66, 0.16), hash(id + seed + 4.4)) * (0.8 + 0.2 * f.y * 8.0);
-}
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec3 col = mix(vec3(0.35, 0.16, 0.07), vec3(0.85, 0.52, 0.22), smoothstep(0.0, 1.0, uv.y));
-  float n = fbm(p * 2.0 + vec2(0.0, t * 0.01));
-  col = mix(col, vec3(0.95, 0.70, 0.30), smoothstep(0.45, 0.75, n) * 0.5);
-  col = mix(col, vec3(0.55, 0.12, 0.06), smoothstep(0.55, 0.3, fbm(p * 3.0 + 5.0)) * 0.35);
-  float a;
-  vec3 l = leafLayer(p, 3.0, t, 1.0, a); col = mix(col, l, a * 0.75);
-  l = leafLayer(p, 1.8, t * 1.2, 7.0, a); col = mix(col, l, a);
-  return col * vignette(uv, 0.4);
-}`;
-
-// Thunderstorm: heavy clouds, rain and lightning every few seconds.
-SCENES.storm = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  float period = 5.3, k = floor(t / period), tt = fract(t / period) * period;
-  float fl = exp(-tt * 18.0) + 0.7 * exp(-max(tt - 0.12, 0.0) * 22.0) * step(0.12, tt);
-  float n = fbm5(p * 1.7 + vec2(t * 0.03, 0.0));
-  vec3 col = mix(vec3(0.14, 0.15, 0.19), vec3(0.46, 0.48, 0.55), smoothstep(0.25, 0.8, n));
-  col *= mix(0.75, 1.0, smoothstep(0.0, 0.9, uv.y));
-  col = mix(col, vec3(0.13, 0.14, 0.17), smoothstep(0.3, 0.0, uv.y));
-  col += vec3(0.55, 0.60, 0.78) * fl * n * 0.8;
-  float bx = (hash(vec2(k, 1.0)) - 0.5) * aspect * 0.8;
-  float path = bx + 0.09 * (fbm(vec2(uv.y * 7.0, k)) - 0.5) + 0.03 * (noise(vec2(uv.y * 40.0, k)) - 0.5);
-  float bolt = smoothstep(0.006, 0.0, abs(p.x - path)) * step(0.3, uv.y) * fl;
-  col += vec3(0.85, 0.9, 1.0) * (bolt + smoothstep(0.08, 0.0, abs(p.x - path)) * step(0.3, uv.y) * fl * 0.25);
-  // rain: thin slanted streaks, every column falling at its own speed and phase
-  float rx = uv.x * aspect * 110.0 + uv.y * 14.0, cx = floor(rx), fx = fract(rx);
-  float ry = uv.y * 1.6 + t * (5.0 + 3.0 * hash(vec2(cx, 7.0))) + hash(vec2(cx, 3.0)) * 10.0;
-  float fy = fract(ry);
-  float streak = step(0.82, hash(vec2(cx, floor(ry)))) * smoothstep(0.18, 0.0, abs(fx - 0.5)) * smoothstep(0.0, 0.25, fy) * smoothstep(0.55, 0.25, fy);
-  col += vec3(0.65, 0.70, 0.80) * streak * 0.2;
-  return col * vignette(uv, 0.45);
-}`;
-
-// Bokeh: big out-of-focus lights in gold, pink and teal drifting over a dark warm background.
 SCENES.bokeh = /* glsl */`
 vec3 discs(vec2 p, float scale, float t, float seed) {
   vec2 g = p * scale + vec2(t * 0.02 * (1.0 + seed * 0.1), sin(t * 0.05 + seed) * 0.3);
@@ -694,73 +411,6 @@ vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
 }`;
 
 // Mountains: dawn sky, ridge after ridge fading into the haze, mist in the valleys.
-SCENES.mountains = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec3 col = mix(vec3(1.0, 0.80, 0.62), vec3(0.42, 0.58, 0.86), smoothstep(0.35, 1.0, uv.y));
-  col += vec3(1.0, 0.75, 0.5) * exp(-dot(p - vec2(-0.5, -0.05), p - vec2(-0.5, -0.05)) * 6.0) * 0.35;
-  vec3 haze = vec3(0.80, 0.82, 0.92);
-  for (int i = 0; i < 4; i++) {
-    float d = float(i);
-    float base = 0.58 - 0.11 * d;
-    float x = p.x * (1.3 + d * 0.6) + d * 5.0 + t * 0.003 * d;
-    float ridge = base + (0.16 - d * 0.02) * (fbm(vec2(x, d)) - 0.5) + 0.06 * (1.0 - abs(2.0 * noise(vec2(x * 2.5, d + 3.0)) - 1.0));
-    vec3 rc = mix(mix(haze, vec3(0.38, 0.46, 0.62), 0.5), vec3(0.08, 0.14, 0.18), d / 3.0);
-    col = mix(col, rc, smoothstep(ridge + 0.002, ridge - 0.002, uv.y));
-    col = mix(col, haze, smoothstep(ridge - 0.09, ridge, uv.y) * step(uv.y, ridge) * 0.25 * (1.0 - d / 4.0));
-  }
-  return col;
-}`;
-
-// Meadow: blue sky, rolling green hills, swaying grass and little flowers.
-SCENES.meadow = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec3 col = mix(vec3(0.70, 0.86, 0.98), vec3(0.28, 0.55, 0.90), smoothstep(0.35, 1.0, uv.y));
-  float c = fbm(vec2(p.x * 1.3 + t * 0.01, p.y * 3.0) * 1.7);
-  col = mix(col, vec3(1.0), smoothstep(0.58, 0.78, c) * 0.7 * smoothstep(0.5, 0.8, uv.y));
-  float far = 0.44 + 0.05 * sin(p.x * 1.7 + 1.0) + 0.02 * sin(p.x * 4.1);
-  col = mix(col, vec3(0.45, 0.66, 0.50), smoothstep(far + 0.002, far - 0.002, uv.y));
-  float near = 0.30 + 0.06 * sin(p.x * 1.1 - 0.5);
-  float inNear = smoothstep(near + 0.002, near - 0.002, uv.y);
-  vec3 grass = mix(vec3(0.22, 0.50, 0.18), vec3(0.45, 0.72, 0.28), smoothstep(0.0, near, uv.y));
-  float sway = sin(t * 1.3 + p.x * 3.0) * 0.015;
-  grass *= 0.85 + 0.25 * noise(vec2((p.x + sway * (near - uv.y) * 4.0) * 140.0, uv.y * 9.0));
-  vec2 fg = vec2(p.x * 40.0, uv.y * 60.0);
-  vec2 fid = floor(fg), ff = fract(fg) - 0.5;
-  float fh = hash(fid);
-  vec3 fc = fh < 0.02 ? vec3(1.0, 0.95, 0.4) : (fh < 0.035 ? vec3(1.0) : vec3(1.0, 0.55, 0.75));
-  grass = mix(grass, fc, smoothstep(0.25, 0.1, length(ff)) * step(fh, 0.05) * step(uv.y, near - 0.03));
-  col = mix(col, grass, inNear);
-  return col;
-}`;
-
-// Ice cave: glowing blue ice walls, light from an opening above and sparkling crystals.
-SCENES.icecave = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  float n = fbm5(p * 2.6 + vec2(0.0, t * 0.004));
-  float open = smoothstep(0.6, 0.15, length((uv - vec2(0.5, 0.82)) * vec2(0.9, 1.7)));
-  vec3 col = mix(vec3(0.02, 0.06, 0.14), vec3(0.24, 0.55, 0.76), n * 0.75 + open * 0.55);
-  vec2 rp = rot(0.08) * (p - vec2(0.0, 0.45));
-  col += vec3(0.75, 0.92, 1.0) * pow(noise(vec2(rp.x * 7.0 + t * 0.04, 0.0)), 3.0) * smoothstep(-1.0, 0.0, rp.y) * open * 0.6;
-  col = mix(col, vec3(0.70, 0.86, 0.95), smoothstep(0.22, 0.0, uv.y) * 0.45);
-  col += stars(uv * vec2(aspect, 1.0), 60.0, 0.12, t * 1.5) * vec3(0.7, 0.95, 1.0) * 0.7;
-  return col * vignette(uv, 0.4);
-}`;
-
-// Comic: a slowly turning burst of rays with halftone dots, like a manga panel.
-SCENES.comic = /* glsl */`
-vec3 scene(vec2 uv, vec2 p, float aspect, float t) {
-  vec2 c = p - vec2(0.0, 0.05);
-  float a = atan(c.y, c.x) + t * 0.03, r = length(c);
-  float wedge = step(0.5, fract(a * 16.0 / 6.2831853));
-  vec3 col = mix(vec3(1.0, 0.97, 0.88), vec3(1.0, 0.86, 0.35), wedge);
-  float sp = fract(a * 70.0 / 6.2831853 + hash(vec2(floor(a * 70.0 / 6.2831853), 0.0)));
-  col = mix(col, vec3(0.15, 0.1, 0.1), smoothstep(0.96, 1.0, sp) * smoothstep(0.35, 0.9, r) * 0.6);
-  vec2 g = uv * vec2(aspect, 1.0) * 55.0;
-  float dotR = 0.45 * smoothstep(0.25, 0.95, r);
-  col = mix(col, vec3(0.95, 0.55, 0.25), smoothstep(dotR, dotR - 0.08, length(fract(g) - 0.5)) * 0.55);
-  return col;
-}`;
-
 // ---------------------------------------------------------------- the list
 const shader = (name, id, thumb) => ({ name, kind: 'shader', scene: id, thumb });
 export const BACKGROUNDS = [
@@ -772,25 +422,11 @@ export const BACKGROUNDS = [
   shader('Moonlit sea', 'moonsea'),
   shader('Lanterns', 'lanterns'),
   shader('Fireflies', 'fireflies'),
-  shader('Rainy night', 'rain'),
-  shader('Snowfall', 'snow'),
-  shader('Deep sea', 'deepsea'),
-  shader('Sunset', 'sunset'),
-  shader('Clear day', 'clearsky'),
-  shader('Beach', 'beach'),
-  shader('Forest', 'forest'),
-  shader('Mountains', 'mountains'),
-  shader('Meadow', 'meadow'),
-  shader('City night', 'citynight'),
-  shader('Thunderstorm', 'storm'),
-  shader('Autumn', 'autumn'),
-  shader('Ice cave', 'icecave'),
   shader('Bokeh', 'bokeh'),
-  shader('Synthwave', 'synthwave'),
-  shader('Comic', 'comic'),
   shader('Soft sky', 'softsky'),
   shader('Pastel', 'pastel'),
   shader('Photo studio', 'photostudio'),
+  ...ENVIRONMENTS.map((e) => ({ name: e.name, kind: 'env', id: e.id, group: e.group, ground: e.ground, get thumb() { return `url(${envBase}${e.id}_t.jpg) center / cover, #2a2f3d`; } })),
   // user images are inserted here (addImageBackground)
   { name: 'Black', kind: 'color', color: '#000000' },
   { name: 'White', kind: 'color', color: '#ffffff' },
@@ -802,7 +438,11 @@ export const BACKGROUNDS = [
 ];
 export const DEFAULT_BACKGROUND = 'Studio';
 // names saved by older versions
-const RENAMED = { 'Starry night': 'Galaxy', 'Dusk': 'Lanterns' };
+const RENAMED = { 'Starry night': 'Galaxy', 'Dusk': 'Lanterns',
+  // the drawn landscapes were replaced by real 360° photos
+  'Forest': 'Pine forest', 'Mountains': 'Alps field', 'Clear day': 'Blue sky', 'Sunset': 'Sunset field', 'Autumn': 'Autumn park',
+  'City night': 'Shanghai Bund', 'Rainy night': 'Old street', 'Snowfall': 'Snowy forest', 'Thunderstorm': 'Approaching storm',
+  'Deep sea': 'Galaxy', 'Ice cave': 'Snowy field', 'Synthwave': 'Nebula', 'Comic': 'Pastel' };
 export const findBackground = (name) => BACKGROUNDS.find((b) => b.name === (RENAMED[name] ?? name)) ?? BACKGROUNDS[0];
 
 // A picture as a background: { id, name, thumb (data URL), image (an ImageBitmap / HTMLImageElement / canvas) }.
@@ -821,6 +461,138 @@ export function removeImageBackground(id) {
   const i = BACKGROUNDS.findIndex((x) => x.kind === 'image' && x.id === id);
   if (i >= 0) { BACKGROUNDS[i].texture?.dispose(); BACKGROUNDS.splice(i, 1); }
 }
+
+// ---------------------------------------------------------------- 360° environments
+// Pictures come from envs/ next to the page; a copy of the app without that folder (an APK built
+// locally without running tools/fetch-envs.mjs) takes them from the published site instead.
+let envBase = 'envs/';
+export async function probeEnvironments() {
+  try { if ((await fetch(`envs/${ENVIRONMENTS[0].id}_t.jpg`)).ok) return; } catch { /* not here */ }
+  envBase = ENV_SITE + 'envs/';
+}
+const envLoaded = []; // environments whose picture is on the GPU, most recent last (at most 2 are kept)
+// Loads an environment's picture (8192×4096 on computers, 4096×2048 on phones and tablets) into bg.texture
+// and measures its light (bg.stats). Resolves with bg.
+export function loadEnvironment(bg) {
+  if (bg.texture) { envLoaded.splice(envLoaded.indexOf(bg), 1); envLoaded.push(bg); return Promise.resolve(bg); }
+  bg.loading ??= (async () => {
+    const maxTex = thumbRenderer?.capabilities.maxTextureSize ?? 4096;
+    const big = maxTex >= 8192 && !matchMedia('(pointer: coarse)').matches;
+    const res = await fetch(`${envBase}${bg.id}${big ? '' : '_4k'}.jpg`, { mode: 'cors' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const img = await createImageBitmap(await res.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    const tex = new THREE.Texture(img);
+    tex.colorSpace = THREE.NoColorSpace; // shown as stored, like the other backgrounds
+    tex.flipY = false; // (ImageBitmaps can't be flipped on upload) the shader reads the top row at v = 0
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    bg.stats = envStats(img);
+    bg.texture = tex;
+    envLoaded.push(bg);
+    while (envLoaded.length > 2) { const old = envLoaded.shift(); old.texture.dispose(); old.texture.image.close?.(); old.texture = null; }
+    return bg;
+  })().finally(() => { bg.loading = null; });
+  return bg.loading;
+}
+// Rotation about the vertical axis that turns the picture by `a` radians (the shader samples with -a).
+const turn = (v, a) => new THREE.Vector3(Math.cos(a) * v.x + Math.sin(a) * v.z, v.y, -Math.sin(a) * v.x + Math.cos(a) * v.z);
+// The light of a 360° picture: average colours (linear) of the whole sphere, the sky half, the ground half
+// and the band around the horizon, how bright it looks, and its brightest spot (the sun, a lamp) as a
+// direction in the picture.
+function envStats(img) {
+  const W = 128, H = 64;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0, W, H);
+  const px = g.getImageData(0, 0, W, H).data;
+  const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const acc = () => ({ r: 0, g: 0, b: 0, w: 0 });
+  const all = acc(), top = acc(), bot = acc(), mid = acc();
+  const cells = [];
+  let disp = 0;
+  for (let y = 0; y < H; y++) {
+    const lat = (0.5 - (y + 0.5) / H) * Math.PI, w = Math.cos(lat);
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4, r = lin(px[i]), gg = lin(px[i + 1]), b = lin(px[i + 2]);
+      const add = (s) => { s.r += r * w; s.g += gg * w; s.b += b * w; s.w += w; };
+      add(all);
+      if (lat > 0.05) add(top); else if (lat < -0.05) add(bot);
+      if (Math.abs(lat) < 0.4) add(mid);
+      disp += w * (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) / 255;
+      const lon = ((x + 0.5) / W - 0.5) * 2 * Math.PI;
+      cells.push({ l: 0.2126 * r + 0.7152 * gg + 0.0722 * b, r, g: gg, b, w, d: new THREE.Vector3(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon)) });
+    }
+  }
+  const avg = (s) => new THREE.Color(s.r / s.w, s.g / s.w, s.b / s.w);
+  // the brightest 1 % of the sphere
+  cells.sort((a, b) => b.l - a.l);
+  const sp = { r: 0, g: 0, b: 0, l: 0, w: 0, d: new THREE.Vector3() };
+  for (const k of cells) {
+    if (sp.w > all.w * 0.01) break;
+    sp.r += k.r * k.w; sp.g += k.g * k.w; sp.b += k.b * k.w; sp.l += k.l * k.w; sp.w += k.w; sp.d.addScaledVector(k.d, k.w * k.l);
+  }
+  const A = avg(all), la = 0.2126 * A.r + 0.7152 * A.g + 0.0722 * A.b, ls = sp.l / sp.w;
+  return {
+    avg: A, top: avg(top), bottom: avg(bot), center: avg(mid), display: disp / all.w,
+    spot: { color: new THREE.Color(sp.r / sp.w, sp.g / sp.w, sp.b / sp.w), dir: sp.d.normalize(), strength: Math.min(1, Math.max(0, (ls - la) / Math.max(ls, 1e-4))) },
+  };
+}
+// How an environment is shown: rot (degrees), blur 0..1, bright (multiplier), ground (stand on it).
+export const ENV_VIEW_DEFAULTS = { rot: 0, blur: 0, bright: 1, ground: true };
+// Camera height of the 360° photos and how far away their surroundings are taken to be, in metres
+// (the characters are at real size), for the ground projection.
+const ENV_EYE = 1.7, ENV_RADIUS = 30;
+const ENV_VERT = /* glsl */`
+uniform mat4 uProjInv;
+uniform mat4 uCamWorld;
+varying vec3 vDir;
+void main() {
+  vec4 p = uProjInv * vec4(position.xy, 1.0, 1.0);
+  vDir = mat3(uCamWorld) * (p.xyz / p.w);
+  gl_Position = vec4(position.xy, 0.9999, 1.0);
+}`;
+const ENV_FRAG = /* glsl */`
+uniform sampler2D map;
+uniform float uLinear, uLod, uTexH, uBlur, uRot, uBright, uGround, uEye, uRadius;
+uniform vec3 uCamPos;
+varying vec3 vDir;
+const float PI = 3.141592653589793;
+vec3 at(vec3 d, float lod) {
+  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * PI) + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI);
+  return textureLod(map, uv, lod).rgb;
+}
+vec3 toLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+vec3 toSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+void main() {
+  vec3 d = normalize(vDir), s = d;
+  if (uGround > 0.5) {
+    // the photo's surroundings as a sphere around the character whose bottom is the floor: the ray leaves
+    // it on the ground (below the horizon, close by) or on the sphere; seen from where the photo was taken
+    vec3 o = uCamPos;
+    float b = dot(o, d), c = dot(o, o) - uRadius * uRadius;
+    float t = -b + sqrt(max(b * b - c, 0.0));
+    if (d.y < 0.0 && o.y > 0.0) t = min(t, -o.y / d.y);
+    s = o + t * d - vec3(0.0, uEye, 0.0);
+  }
+  float cr = cos(uRot), sr = sin(uRot);
+  s = normalize(vec3(cr * s.x - sr * s.z, s.y, sr * s.x + cr * s.z));
+  vec3 col; // linear
+  if (uBlur <= 0.0) col = toLinear(at(s, uLod));
+  else {
+    // a lens-like blur: 16 taps spread over a disc, each read from the mip level that matches their spacing
+    vec3 t1 = normalize(cross(s, abs(s.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), t2 = cross(s, t1);
+    float lod = max(uLod, log2(max(0.44 * uBlur * uTexH / PI, 1e-4)));
+    col = vec3(0.0);
+    for (int i = 0; i < 16; i++) {
+      float f = float(i) + 0.5, r = sqrt(f / 16.0) * uBlur, a = f * 2.39996323;
+      col += toLinear(at(normalize(s + t1 * (r * cos(a)) + t2 * (r * sin(a))), lod));
+    }
+    col /= 16.0;
+  }
+  vec3 l = col * uBright;
+  gl_FragColor = vec4(uLinear > 0.5 ? l : toSrgb(l), 1.0);
+}`;
 
 // ---------------------------------------------------------------- animated backdrop
 const VERT = /* glsl */`
@@ -879,6 +651,14 @@ export function createBackdrop() {
   const target = new THREE.WebGLRenderTarget(2, 2, { depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter });
   let full = null;
   const show = new THREE.ShaderMaterial({ uniforms: { map: { value: target.texture }, uLinear: { value: 0 }, uUv: { value: new THREE.Vector4(1, 1, 0, 0) } }, vertexShader: SHOW_VERT, fragmentShader: SHOW_FRAG, depthTest: false, depthWrite: false });
+  const envMat = new THREE.ShaderMaterial({
+    uniforms: {
+      map: { value: null }, uLinear: { value: 0 }, uLod: { value: 0 }, uTexH: { value: 1 }, uBlur: { value: 0 }, uRot: { value: 0 }, uBright: { value: 1 },
+      uGround: { value: 1 }, uEye: { value: ENV_EYE }, uRadius: { value: ENV_RADIUS },
+      uCamPos: { value: new THREE.Vector3() }, uProjInv: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
+    },
+    vertexShader: ENV_VERT, fragmentShader: ENV_FRAG, depthTest: false, depthWrite: false,
+  });
   const mesh = new THREE.Mesh(quad, show);
   mesh.frustumCulled = false;
   mesh.renderOrder = -1000;
@@ -892,15 +672,37 @@ export function createBackdrop() {
     if (t.width !== w || t.height !== h) { t.setSize(w, h); return true; }
     return false;
   }
-  mesh.setLinear = (on) => { show.uniforms.uLinear.value = on ? 1 : 0; };
+  mesh.setLinear = (on) => { show.uniforms.uLinear.value = envMat.uniforms.uLinear.value = on ? 1 : 0; };
+  // how environments are shown (ENV_VIEW_DEFAULTS)
+  mesh.envView = { ...ENV_VIEW_DEFAULTS };
+  mesh.setEnvView = (v) => {
+    Object.assign(mesh.envView, v);
+    const u = envMat.uniforms, e = mesh.envView;
+    u.uRot.value = e.rot * Math.PI / 180; u.uBlur.value = 0.3 * Math.pow(Math.max(0, e.blur), 1.5); u.uBright.value = e.bright; u.uGround.value = e.ground ? 1 : 0;
+  };
+  // the camera's rays, and the mip level whose texels match the screen's pixels
+  mesh.onBeforeRender = (renderer, scene, camera) => {
+    if (mesh.material !== envMat) return;
+    const u = envMat.uniforms, rt = renderer.getRenderTarget();
+    u.uProjInv.value.copy(camera.projectionMatrixInverse); u.uCamWorld.value.copy(camera.matrixWorld);
+    u.uCamPos.value.setFromMatrixPosition(camera.matrixWorld);
+    const hpx = rt ? rt.height : renderer.getDrawingBufferSize(size).y;
+    const fovY = 2 * Math.atan(1 / camera.projectionMatrix.elements[5]);
+    u.uLod.value = Math.max(0, Math.log2((u.uTexH.value / Math.PI) / Math.max(hpx / fovY, 1)));
+  };
   mesh.now = () => time;
   let image = null;
+  let env = null;
+  // (an environment's picture must be loaded first: loadEnvironment)
   mesh.set = (bg) => {
     id = bg.kind === 'shader' ? bg.scene : null;
     image = bg.kind === 'image' ? bg : null;
+    env = bg.kind === 'env' && bg.texture ? bg : null;
     show.uniforms.map.value = image ? image.texture : target.texture;
     show.uniforms.uUv.value.set(1, 1, 0, 0);
-    mesh.visible = !!id || !!image;
+    mesh.material = env ? envMat : show;
+    if (env) { envMat.uniforms.map.value = env.texture; envMat.uniforms.uTexH.value = env.texture.image.height; }
+    mesh.visible = !!id || !!image || !!env;
     since = Infinity;
   };
   // the picture covers the screen: crop the sides or the top and bottom, keep its proportions
@@ -911,6 +713,7 @@ export function createBackdrop() {
     show.uniforms.uUv.value.set(sx, sy, (1 - sx) / 2, (1 - sy) / 2);
   };
   mesh.tick = (renderer, dt) => {
+    if (env) return;
     if (image) { cover(renderer); return; }
     if (!id) return;
     time += dt; since += dt;
@@ -920,6 +723,7 @@ export function createBackdrop() {
     drawInto(renderer, target, id, time);
   };
   mesh.renderFull = (renderer) => {
+    if (env) return;
     if (image) { cover(renderer); return; }
     if (!id) return;
     full ??= new THREE.WebGLRenderTarget(2, 2, { depthBuffer: false });
@@ -928,7 +732,7 @@ export function createBackdrop() {
     show.uniforms.map.value = full.texture;
   };
   mesh.endFull = () => {
-    if (image) return;
+    if (image || env) return;
     show.uniforms.map.value = target.texture;
     if (full) { full.dispose(); full = null; }
   };
@@ -967,9 +771,24 @@ export function backgroundThumb(name) {
 // a glow) with where it is on screen (x right, y up, -0.5..0.5) and how much it stands out (0..1).
 const AW = 48, AH = 27;
 let atarget = null;
-export function analyzeBackground(renderer, name, time = 14) {
+// For an environment, `view` holds the camera and how the picture is shown (rot, bright): the spot is then
+// where its brightest light (the sun) appears from the camera, which changes as the camera orbits.
+export function analyzeBackground(renderer, name, time = 14, view = null) {
   const bg = findBackground(name);
-  const C = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
+  if (bg.kind === 'env') {
+    const st = bg.stats;
+    if (!st) return null;
+    const k = view?.bright ?? 1, mul = (c) => c.clone().multiplyScalar(k);
+    let x = 0, y = 0;
+    if (view?.camera) {
+      const d = turn(st.spot.dir, (view.rot ?? 0) * Math.PI / 180), m = view.camera.matrixWorld.elements;
+      x = 0.5 * (d.x * m[0] + d.y * m[1] + d.z * m[2]); y = 0.5 * (d.x * m[4] + d.y * m[5] + d.z * m[6]); // on the camera's right / up
+    }
+    return {
+      kind: 'env', avg: mul(st.avg), top: mul(st.top), bottom: mul(st.bottom), center: mul(st.center), display: Math.min(1, st.display * Math.sqrt(k)),
+      spot: { color: mul(st.spot.color), x, y, strength: st.spot.strength },
+    };
+  }
   if (bg.kind !== 'shader' && bg.kind !== 'image') {
     const c = bg.kind === 'color' ? new THREE.Color(bg.color) : new THREE.Color(1, 1, 1);
     const lin = c.clone(); // THREE.Color stores linear
