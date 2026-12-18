@@ -1843,7 +1843,7 @@ async function takePhoto() {
     for (let n = photo.timer; n > 0; n--) { cd.textContent = n; await new Promise((r) => setTimeout(r, 1000)); }
     cd.hidden = true;
   }
-  const url = viewer.screenshot({ scale: 2, aspect: ratioValue(), transparent: viewer.transparentBackground });
+  const url = viewer.photo({ aspect: ratioValue(), transparent: viewer.transparentBackground });
   const f = $('#flash'); f.hidden = false; f.style.animation = 'none'; void f.offsetWidth; f.style.animation = ''; setTimeout(() => (f.hidden = true), 380);
   if (photo.timer) document.body.classList.remove('photo-bare');
   platform.saveFile(`${(sceneName() || 'photo').replace(/[\\/:*?"<>|]/g, '_')}-${Date.now()}.png`, url, 'image/png');
@@ -1971,14 +1971,14 @@ async function dsRestore(sv) {
   viewer.tween = null; viewer.controls.target.copy(sv.camTarget); viewer.camera.position.copy(sv.camPos); viewer.controls.update();
   updatePlayer();
 }
-// Image size: 'photo' = what a photo-mode capture gives (the window at render quality × 2, cut to the
-// frame); a number = that many megapixels, drawn twice as large and scaled down.
+// Image size: 'photo' = the size of a photo-mode photo (3072 px on the longer side); a number = that many
+// megapixels. Both are drawn larger and scaled down for smooth edges.
 const DS_SIZES = [['photo', 'Photo mode'], [1, '1 MP'], [2, '2 MP'], [4, '4 MP']];
 function dsSize(sh, t) {
   const size = t.size ?? 'photo';
   if (size === 'photo') {
-    const k = viewer.renderer.getPixelRatio() * 2, W = viewer.canvas.clientWidth * k, H = viewer.canvas.clientHeight * k, a = sh.aspect;
-    return W / H > a ? { w: Math.round(H * a), h: Math.round(H), ss: 1 } : { w: Math.round(W), h: Math.round(W / a), ss: 1 };
+    const a = sh.aspect, L = 3072;
+    return { w: Math.round(a >= 1 ? L : L * a), h: Math.round(a >= 1 ? L / a : L), ss: 1.5 };
   }
   return { ...DS.shotSize(sh.aspect, size), ss: 2 };
 }
