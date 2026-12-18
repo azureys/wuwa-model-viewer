@@ -539,9 +539,6 @@ body.desktop #sheetBody .chips[style*=nowrap] { flex-wrap: wrap !important; over
 @media (max-width: 719px) { #dsPanel { left: 8px; right: 8px; width: auto; top: auto; max-height: 62vh; } body.ds-open #photoBottom { display: none; } }
 #dsPanel h3 { margin: 0; flex: 1; }
 #dsPanel .ds-row { display: flex; gap: 6px; align-items: center; }
-#dsPanel label.ds-field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; opacity: .85; }
-#dsPanel input[type=text], #dsPanel textarea { width: 100%; box-sizing: border-box; background: rgba(0, 0, 0, .25); color: inherit; border: 1px solid rgba(255, 255, 255, .15); border-radius: 10px; padding: 6px 8px; font: inherit; font-size: 13px; }
-#dsPanel textarea { resize: vertical; min-height: 34px; }
 .ds-list { display: flex; flex-direction: column; gap: 8px; }
 .ds-shot { display: grid; grid-template-columns: 72px 1fr; gap: 8px; background: rgba(255, 255, 255, .05); border-radius: 14px; padding: 6px; }
 .ds-shot img { width: 72px; height: 90px; object-fit: contain; background: rgba(0, 0, 0, .3); border-radius: 10px; cursor: pointer; }

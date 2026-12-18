@@ -449,7 +449,9 @@ export class Viewer {
       bg: this.scene.background, floor: this.floor.visible, markers: this.markers.visible, backdrop: this.backdrop.visible, overlays: this.overlays.visible };
     this.markers.visible = false; this.overlays.visible = false;
     if (transparent) { this.scene.background = null; this.backdrop.visible = false; r.setClearColor(0, 0); this.floor.visible = false; }
-    const W = Math.round(width * supersample), H = Math.round(height * supersample);
+    const gl = r.getContext(), max = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), r.capabilities.maxTextureSize, ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
+    const ss = Math.min(supersample, max / Math.max(width, height)); // below 1 only for sizes the GPU cannot draw
+    const W = Math.round(width * ss), H = Math.round(height * ss);
     r.setPixelRatio(1); r.setSize(W, H, false);
     cam.aspect = W / H; cam.fov = fov; cam.clearViewOffset(); cam.updateProjectionMatrix();
     if (this.backdrop.visible) this.backdrop.renderFull(r);
