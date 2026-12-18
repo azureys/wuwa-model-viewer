@@ -125,14 +125,25 @@ const envsReady = probeEnvironments().then(() => { if (S.tab === 'scene') render
   const saved = platform.store.get('bg', DEFAULT_BACKGROUND);
   envsReady.then(() => viewer.setBackground(typeof saved === 'string' ? saved : DEFAULT_BACKGROUND));
 }
-function pickBackground(name) {
-  const bg = findBackground(name);
-  if (bg.kind === 'env' && bg.name !== viewer.bg) setEnvView({ ground: bg.ground });
-  const p = viewer.setBackground(name); platform.store.set('bg', viewer.bg);
+// shows "Loading…" while a 360° environment is fetched or painted
+function bgBusy(p) {
   if (viewer.bgLoading === viewer.bg) { status(`Loading ${viewer.bg}…`); p.finally(() => { if (!viewer.bgLoading) status(null); }); }
   return p;
 }
-function setEnvView(v) { viewer.setEnvView(v); platform.store.set('envView', { ...viewer.envView }); }
+function pickBackground(name) {
+  const bg = findBackground(name);
+  if (bg.kind === 'env' && bg.name !== viewer.bg) viewer.backdrop.setEnvView({ ground: bg.ground });
+  const p = viewer.setBackground(name); platform.store.set('bg', viewer.bg); platform.store.set('envView', { ...viewer.envView });
+  return bgBusy(p);
+}
+function setEnvView(v) { const p = viewer.setEnvView(v); platform.store.set('envView', { ...viewer.envView }); return bgBusy(p); }
+// the colour of the "Custom color" backdrop
+const customBg = findBackground('Custom color');
+customBg.color = platform.store.get('bgColor', customBg.color);
+function setCustomColor(c) {
+  customBg.color = c; platform.store.set('bgColor', c);
+  if (viewer.bg === customBg.name) viewer.applyBackground(); else pickBackground(customBg.name);
+}
 viewer.setEnvMatch(platform.store.get('envMatch', 0.5));
 // pictures added as backgrounds load in the background; the saved choice may be one of them
 loadUserBackgrounds().then((list) => {
@@ -1290,14 +1301,18 @@ function renderSceneTab(body) {
       h('button', { class: 'envtile' + (b.name === viewer.bg ? ' on' : ''), style: { background: backgroundThumb(b.name) }, title: b.name,
         onclick: async () => { await pickBackground(b.name); renderTab(); } }, h('span', {}, b.name)))));
     const v = viewer.envView;
+    body.append(h('div', { class: 'row' }, h('label', {}, 'Style'),
+      chips([['painted', 'Painted'], ['photo', 'Photo']], v.style, async (x) => { await setEnvView({ style: x }); renderTab(); })));
     body.append(slider('Turn', { min: -180, max: 180, step: 1, value: v.rot, fmt: (x) => `${Math.round(x)}°`, onInput: (x) => setEnvView({ rot: x }) }));
     body.append(slider('Blur', { min: 0, max: 1, value: v.blur, fmt: (x) => `${Math.round(x * 100)}%`, onInput: (x) => setEnvView({ blur: x }) }));
     body.append(slider('Brightness', { min: 0.4, max: 1.6, value: v.bright, fmt: (x) => `${Math.round(x * 100)}%`, onInput: (x) => setEnvView({ bright: x }) }));
     body.append(toggle('Stand on the ground', v.ground, (on) => setEnvView({ ground: on })));
-    body.append(h('p', { class: 'hint' }, 'Real 360° photos: the place turns with the camera. Stand on the ground lays the photo\'s floor under her feet, so she keeps her spot as the camera orbits (looks best with Floor set to Shadow only); rooms and skies start with it off. Photos by ',
+    body.append(h('p', { class: 'hint' }, 'Real 360° photos: the place turns with the camera. Painted repaints the photo in flat strokes so it sits with the anime look; Photo shows it as taken. Stand on the ground lays the photo\'s floor under her feet, so she keeps her spot as the camera orbits (looks best with Floor set to Shadow only); rooms and skies start with it off. Photos by ',
       h('a', { href: 'https://polyhaven.com', target: '_blank', rel: 'noopener' }, 'Poly Haven'), ' (CC0).'));
   } else {
     body.append(dropdown(BACKGROUNDS.filter((b) => b.kind !== 'env').map(({ name }) => ({ value: name, label: name, swatch: swatch(name) })), viewer.bg, (name) => { pickBackground(name); renderTab(); }, { placeholder: 'Choose a backdrop' }));
+    body.append(h('div', { class: 'row' }, h('label', {}, 'Solid color'),
+      h('input', { type: 'color', value: customBg.color, oninput: (e) => setCustomColor(e.target.value), onchange: () => renderTab() })));
     body.append(h('div', { class: 'grid2', style: { marginTop: '8px' } },
       h('button', { class: 'btn', onclick: addImage }, icon('plus'), 'Add picture…'),
       curBg.kind === 'image' ? h('button', { class: 'btn danger', onclick: () => removeImage(curBg) }, icon('trash'), 'Remove picture') : null));
@@ -1935,7 +1950,7 @@ function dsCapture() {
     pose: dsPoseState(a), cam, ratio: photo.ratio, aspect: +aspect.toFixed(4),
     face: { id: a.face.id, intensity: a.face.intensity },
     lights: clone(viewer.lights), look: Object.fromEntries(LOOK_SHOT_KEYS.map((k) => [k, look[k]])), fx: clone(fx),
-    bg: viewer.bg, envView: { ...viewer.envView }, env: viewer.envMatch, floor: viewer.floorMode, floorColor: viewer.floorColor,
+    bg: viewer.bg, bgColor: customBg.color, envView: { ...viewer.envView }, env: viewer.envMatch, floor: viewer.floorMode, floorColor: viewer.floorColor,
   };
 }
 // Puts the scene in a shot's state for character `a` (pose, face, lights, look, background). Returns a
@@ -1946,7 +1961,8 @@ async function dsApply(sh, a = cur()) {
   for (const k of LOOK_SHOT_KEYS) if (k in (sh.look ?? {})) look[k] = sh.look[k];
   applyLook();
   Object.assign(fx, sh.fx ?? {}); applyFx();
-  if (sh.envView) viewer.setEnvView(sh.envView);
+  if (sh.envView) viewer.backdrop.setEnvView({ ...ENV_VIEW_DEFAULTS, ...sh.envView }); // shots made before the style keep the default
+  if (sh.bgColor) customBg.color = sh.bgColor;
   if (findBackground(sh.bg).name === sh.bg) await viewer.setBackground(sh.bg); else warn = `Background "${sh.bg}" is not on this device`;
   viewer.setEnvMatch(sh.env ?? 0); viewer.setFloor(sh.floor ?? viewer.floorMode, sh.floorColor);
   a.face.set(sh.face?.id ?? null); if (sh.face?.intensity) a.face.intensity = sh.face.intensity;
@@ -1990,13 +2006,13 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // what the user had before a preview or a run, to put back afterwards
 function dsSnapshot() {
   const a = cur();
-  return { lights: clone(viewer.lights), look: { ...look }, fx: { ...fx }, bg: viewer.bg, envView: { ...viewer.envView }, env: viewer.envMatch, floor: viewer.floorMode, floorColor: viewer.floorColor,
+  return { lights: clone(viewer.lights), look: { ...look }, fx: { ...fx }, bg: viewer.bg, bgColor: customBg.color, envView: { ...viewer.envView }, env: viewer.envMatch, floor: viewer.floorMode, floorColor: viewer.floorColor,
     camPos: viewer.camera.position.clone(), camTarget: viewer.controls.target.clone(),
     face: a.face.id, intensity: a.face.intensity, blink: a.face.autoBlink, pose: dsPoseState(a), playing: a.playing };
 }
 async function dsRestore(sv) {
   const a = cur();
-  await dsApply({ pose: sv.pose, lights: sv.lights, look: sv.look, fx: sv.fx, bg: sv.bg, envView: sv.envView, env: sv.env, floor: sv.floor, floorColor: sv.floorColor, face: { id: sv.face, intensity: sv.intensity } }, a);
+  await dsApply({ pose: sv.pose, lights: sv.lights, look: sv.look, fx: sv.fx, bg: sv.bg, bgColor: sv.bgColor, envView: sv.envView, env: sv.env, floor: sv.floor, floorColor: sv.floorColor, face: { id: sv.face, intensity: sv.intensity } }, a);
   Object.assign(look, sv.look); applyLook(); Object.assign(fx, sv.fx); applyFx(); saveLights();
   a.face.autoBlink = sv.blink;
   if (sv.pose.kind === 'anim') a.playing = sv.playing;

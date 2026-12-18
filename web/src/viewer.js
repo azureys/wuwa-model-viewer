@@ -1,7 +1,7 @@
 // Renderer, orbit camera, configurable multi-light rig, backgrounds, floor and screenshots.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { findBackground, createBackdrop, setThumbRenderer, DEFAULT_BACKGROUND, analyzeBackground, loadEnvironment } from './backgrounds.js';
+import { findBackground, createBackdrop, setThumbRenderer, DEFAULT_BACKGROUND, analyzeBackground, prepareEnvironment } from './backgrounds.js';
 import { toonGlobals } from './toon.js';
 import { PostFX } from './postfx.js';
 
@@ -355,7 +355,15 @@ export class Viewer {
   setBackground(name) { this.bg = findBackground(name).name; return this.applyBackground(); }
   // how 360° environments are shown: { rot (degrees), blur 0..1, bright, ground }
   get envView() { return this.backdrop.envView; }
-  setEnvView(v) { this.backdrop.setEnvView(v); if (findBackground(this.bg).kind === 'env') this.updateEnv(); }
+  // (a change of style may need the painted picture first: the promise resolves when it is on screen)
+  setEnvView(v) {
+    const style = this.backdrop.envView.style;
+    this.backdrop.setEnvView(v);
+    if (findBackground(this.bg).kind !== 'env') return Promise.resolve();
+    if (this.backdrop.envView.style !== style) return this.applyBackground();
+    this.updateEnv();
+    return Promise.resolve();
+  }
   // ---------- light from the background ----------
   // envMatch 0..1: how much the background colours the character (tint, shadow colour from sky and
   // ground, brightness, and a rim from its brightest spot). 0 leaves the lights exactly as set.
@@ -394,9 +402,10 @@ export class Viewer {
   get transparentBackground() { return this.bg === 'Transparent'; }
   applyBackground() {
     const bg = findBackground(this.bg);
-    if (bg.kind === 'env' && !bg.texture) {
+    const painted = this.backdrop.envView.style === 'painted';
+    if (bg.kind === 'env' && (!bg.texture || (painted && !bg.painted))) {
       this.bgLoading = bg.name;
-      return loadEnvironment(bg).then(() => { if (this.bg === bg.name) return this.applyBackground(); }, (e) => {
+      return prepareEnvironment(bg, this.renderer, painted).then(() => { if (this.bg === bg.name) return this.applyBackground(); }, (e) => {
         console.warn('environment', bg.id, e);
         if (this.bg === bg.name) this.onBackgroundError?.(bg, e);
       }).finally(() => { if (this.bgLoading === bg.name) this.bgLoading = null; });
