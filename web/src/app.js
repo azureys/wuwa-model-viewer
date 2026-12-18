@@ -1225,7 +1225,7 @@ function savePrefsFace() {
 
 // ---- Lights
 // Light presets that also set how strong and soft the shadows are; every other preset puts them back.
-const PRESET_LOOK = { 'Soft daylight': { shadow: 0.45, soft: 2.2, rim: 0.3 }, 'Soft night': { shadow: 0.45, soft: 2.2, rim: 0.2 } };
+const PRESET_LOOK = { 'Soft daylight': { shadow: 0.45, soft: 2.2, rim: 0.3 }, 'Soft night': { shadow: 0.45, soft: 2.2, rim: 0.2 }, 'Soft sunset': { shadow: 0.6, soft: 2, rim: 0.35 } };
 function pickLightPreset(n) {
   viewer.setLights(LIGHT_PRESETS[n]());
   const was = look.presetLook;

@@ -35,6 +35,14 @@ export const LIGHT_PRESETS = {
     newLight('directional', { name: 'Sun', azimuth: 15, elevation: 45, intensity: 1, color: '#fff7ec', castShadow: true, followCamera: true }),
     newLight('directional', { name: 'Sky rim', azimuth: 190, elevation: 30, intensity: 0.25, color: '#e3eeff', followCamera: true }),
   ],
+  // Sunset like the game: a low warm sun from the side of the camera (peach skin, golden hair), a warm sky
+  // and a cool violet fill on the shadow side; shadows a little more defined than daylight, still soft.
+  'Soft sunset': () => [
+    newLight('hemisphere', { color: '#ffcfa0', groundColor: '#4d4458', intensity: 0.45 }),
+    newLight('ambient', { intensity: 0.6, color: '#cfc4e8' }),
+    newLight('directional', { name: 'Sun', azimuth: 55, elevation: 18, intensity: 1.15, color: '#ffb57a', castShadow: true, followCamera: true }),
+    newLight('directional', { name: 'Warm rim', azimuth: 200, elevation: 20, intensity: 0.3, color: '#ffc59a', followCamera: true }),
+  ],
   // Night like the game's open world: a cool blue-violet sky light all around, a soft moon from above the
   // camera and no hard rim; the character stays readable, only a little darker and cooler.
   'Soft night': () => [
@@ -64,11 +72,6 @@ export const LIGHT_PRESETS = {
     newLight('point', { name: 'Magenta', azimuth: 60, elevation: 15, distance: 1.6, intensity: 6, color: '#ff3fb4' }),
     newLight('point', { name: 'Cyan', azimuth: 280, elevation: 25, distance: 1.6, intensity: 6, color: '#36e2ff' }),
     newLight('spot', { name: 'Top', azimuth: 0, elevation: 80, distance: 3, intensity: 5, color: '#ffffff', angle: 25 }),
-  ],
-  'Night': () => [
-    newLight('ambient', { intensity: 0.65, color: '#8ea0d8' }),
-    newLight('directional', { name: 'Moon', azimuth: 140, elevation: 45, intensity: 0.8, color: '#a9c4ff', castShadow: true }),
-    newLight('point', { name: 'Lantern', azimuth: 330, elevation: 5, distance: 1.4, intensity: 4, color: '#ffc07a' }),
   ],
   'Flat': () => [newLight('ambient', { intensity: 1.4 })],
 };
