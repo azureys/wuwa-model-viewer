@@ -1911,7 +1911,7 @@ addEventListener('resize', () => { if (photo.on) layoutFrame(); });
 
 // ---------------------------------------------------------------- dataset templates (photo mode)
 // A template is a list of shots composed in photo mode. "Generate" renders every shot for the open
-// character and saves a zip of PNG images with their .txt captions (LoRA training).
+// character and saves a zip of the PNG images (training sets; captions are left to a tagging tool).
 const LOOK_SHOT_KEYS = ['outline', 'outlineOn', 'rim', 'soft', 'shadow', 'selfShadow', 'spec', 'sat', 'exposure', 'game'];
 const ds = {
   open: false, busy: false, cancel: false,
@@ -1948,15 +1948,11 @@ function dsCapture() {
   const aspect = ratioValue() ?? viewer.canvas.clientWidth / viewer.canvas.clientHeight;
   const fr = dsFrame(a);
   const cam = DS.captureCamera(fr, viewer.camera, viewer.controls.target, ratioValue(), viewer.canvas.clientWidth, viewer.canvas.clientHeight);
-  const p = dsPoseState(a);
-  const tcam = viewer.camera.clone(); tcam.fov = cam.fov;
-  const auto = DS.joinTags(p.kind === 'preset' ? DS.POSE_TAGS[p.id] : '', a.face.id ? DS.EXPRESSION_TAGS[a.face.id] : '',
-    DS.framingTags(a.rig, tcam, aspect).join(', '), DS.angleTags(fr, cam).join(', '), DS.backgroundTags(viewer.bg));
   const th = DS.shotSize(aspect, 0.03);
   const thumb = viewer.renderShot({ width: th.w, height: th.h, fov: cam.fov, supersample: 2, type: 'image/jpeg', quality: 0.7 });
   return {
-    id: Math.random().toString(36).slice(2, 9), thumb, tags: auto,
-    pose: p, cam, ratio: photo.ratio, aspect: +aspect.toFixed(4),
+    id: Math.random().toString(36).slice(2, 9), thumb,
+    pose: dsPoseState(a), cam, ratio: photo.ratio, aspect: +aspect.toFixed(4),
     face: { id: a.face.id, intensity: a.face.intensity },
     lights: clone(viewer.lights), look: Object.fromEntries(LOOK_SHOT_KEYS.map((k) => [k, look[k]])), fx: clone(fx),
     bg: viewer.bg, env: viewer.envMatch, floor: viewer.floorMode, floorColor: viewer.floorColor,
@@ -2027,6 +2023,17 @@ async function dsRestore(sv) {
   viewer.tween = null; viewer.controls.target.copy(sv.camTarget); viewer.camera.position.copy(sv.camPos); viewer.controls.update();
   updatePlayer();
 }
+// Image size: 'photo' = what a photo-mode capture gives (the window at render quality × 2, cut to the
+// frame); a number = that many megapixels, drawn twice as large and scaled down.
+const DS_SIZES = [['photo', 'Photo mode'], [1, '1 MP'], [2, '2 MP'], [4, '4 MP']];
+function dsSize(sh, t) {
+  const size = t.size ?? 'photo';
+  if (size === 'photo') {
+    const k = viewer.renderer.getPixelRatio() * 2, W = viewer.canvas.clientWidth * k, H = viewer.canvas.clientHeight * k, a = sh.aspect;
+    return W / H > a ? { w: Math.round(H * a), h: Math.round(H), ss: 1 } : { w: Math.round(W), h: Math.round(W / a), ss: 1 };
+  }
+  return { ...DS.shotSize(sh.aspect, size), ss: 2 };
+}
 async function dsGenerate() {
   const tpl = dsTpl();
   if (!S.rig || ds.busy) return;
@@ -2036,7 +2043,7 @@ async function dsGenerate() {
   const sv = dsSnapshot();
   a.face.autoBlink = false;
   const files = [], warns = [];
-  const base = ((tpl.trigger || S.modelName || 'dataset').replace(/[^\w.-]+/g, '_'));
+  const base = (S.modelName || 'dataset').replace(/[^\w.-]+/g, '_');
   try {
     for (const [i, sh] of tpl.shots.entries()) {
       if (ds.cancel) break;
@@ -2044,11 +2051,9 @@ async function dsGenerate() {
       const w = await dsApply(sh, a); if (w) warns.push(`#${i + 1}: ${w}`);
       await wait(1300);                 // hair and clothes settle, the expression eases in
       dsPlaceCamera(sh, a); await frames(3); // lights that follow the camera and game shading catch up
-      const { w: W, h: H } = DS.shotSize(sh.aspect, tpl.mp || 1);
-      const url = viewer.renderShot({ width: W, height: H, fov: sh.cam.fov });
-      const n = `${base}_${String(i + 1).padStart(2, '0')}`;
-      files.push([`${n}.png`, DS.dataUrlBytes(url)]);
-      files.push([`${n}.txt`, new TextEncoder().encode(DS.joinTags(tpl.trigger, tpl.base, sh.tags))]);
+      const { w: W, h: H, ss } = dsSize(sh, tpl);
+      const url = viewer.renderShot({ width: W, height: H, fov: sh.cam.fov, supersample: ss });
+      files.push([`${base}_${String(i + 1).padStart(2, '0')}.png`, DS.dataUrlBytes(url)]);
     }
   } finally {
     await dsRestore(sv);
@@ -2063,7 +2068,7 @@ async function dsGenerate() {
       platform.saveFile(name, 'data:application/zip;base64,' + btoa(bin), 'application/zip');
     } else platform.saveFile(name, zip, 'application/zip');
   }
-  ds.progress = ds.cancel ? 'Stopped.' : `Done: ${files.length / 2} images.` + (warns.length ? ` ${warns.length} warning(s): ${warns.join('; ')}` : '');
+  ds.progress = ds.cancel ? 'Stopped.' : `Done: ${files.length} image${files.length === 1 ? '' : 's'}.` + (warns.length ? ` ${warns.length} warning(s): ${warns.join('; ')}` : '');
   drawDataset();
 }
 function drawDatasetProgress() { const el = $('#dsPanel .ds-progress'); if (el) el.textContent = ds.progress ?? ''; }
@@ -2081,7 +2086,6 @@ function drawDataset() {
   panel.hidden = !ds.open; document.body.classList.toggle('ds-open', ds.open);
   if (!ds.open) return;
   const t = dsTpl();
-  const field = (label, value, set, ph = '') => h('label', { class: 'ds-field' }, label, h('input', { type: 'text', value, placeholder: ph, oninput: (e) => { set(e.target.value); dsSave(); } }));
   const moreBtn = h('button', { class: 'icon ghost', title: 'Template', onclick: () => popMenu(moreBtn, [
     ['plus', 'New template', () => { ds.all.push(DS.emptyTemplate(`Dataset ${ds.all.length + 1}`)); ds.cur = ds.all.length - 1; dsSave(); drawDataset(); }],
     ['edit', 'Rename', () => dsRename(t)],
@@ -2094,19 +2098,16 @@ function drawDataset() {
   panel.replaceChildren(
     h('div', { class: 'ds-row' }, h('h3', {}, 'Dataset'), moreBtn, h('button', { class: 'icon ghost', title: 'Close', onclick: () => { ds.open = false; drawDataset(); } }, icon('close'))),
     ds.all.length > 1 ? dropdown(ds.all.map((x, i) => ({ value: i, label: `${x.name} (${x.shots.length})` })), ds.cur, (i) => { ds.cur = i; dsSave(); drawDataset(); }) : h('div', { class: 'hint' }, `${t.name} · ${t.shots.length} shot(s)`),
-    field('Trigger word (first tag of every caption)', t.trigger, (v) => { t.trigger = v.trim(); }, 'e.g. azcartethyia'),
-    field('Tags for every image', t.base, (v) => { t.base = v; }, 'e.g. 3d, solo'),
-    h('div', { class: 'ds-row' }, h('span', { class: 'hint', style: { flex: '1' } }, 'Image size'),
-      chips([[1, '1 MP'], [1.5, '1.5 MP'], [2, '2 MP']], t.mp || 1, (v) => { t.mp = v; dsSave(); drawDataset(); })),
+    h('div', { class: 'ds-row' }, h('span', { class: 'hint', style: { flex: '1' } }, 'Size'),
+      chips(DS_SIZES, t.size ?? 'photo', (v) => { t.size = v; dsSave(); drawDataset(); })),
     h('button', { class: 'primary', disabled: busy || !S.rig, onclick: () => { t.shots.push(dsCapture()); dsSave(); drawDataset(); } }, icon('plus'), 'Add this shot'),
     h('p', { class: 'hint' }, 'Compose a photo (pose or animation frame, camera, frame ratio, expression, lights, background) and add it. Tap a thumbnail to go back to that shot.'),
     h('div', { class: 'ds-list' }, t.shots.map((sh, i) => h('div', { class: 'ds-shot' },
       h('img', { src: sh.thumb, title: 'Go to this shot', onclick: async () => { if (busy || !S.rig) return; const w = await dsApply(sh); photo.ratio = sh.ratio; layoutFrame(); drawPhotoControls(); await frames(2); dsPlaceCamera(sh); if (w) toast(w); } }),
       h('div', { class: 'ds-meta' },
         h('div', { class: 'ds-sum', title: dsSummary(sh) }, `#${i + 1} · ${dsSummary(sh)}`),
-        h('textarea', { rows: 2, oninput: (e) => { sh.tags = e.target.value; dsSave(); } }, sh.tags),
         h('div', { class: 'ds-btns' },
-          h('button', { class: 'chip small', disabled: busy, title: 'Replace with the current view', onclick: () => { const n = dsCapture(); n.tags = sh.tags; t.shots[i] = n; dsSave(); drawDataset(); } }, 'Update'),
+          h('button', { class: 'chip small', disabled: busy, title: 'Replace with the current view', onclick: () => { t.shots[i] = dsCapture(); dsSave(); drawDataset(); } }, 'Update'),
           h('button', { class: 'chip small', disabled: busy || i === 0, onclick: () => move(i, -1) }, '↑'),
           h('button', { class: 'chip small', disabled: busy || i === t.shots.length - 1, onclick: () => move(i, 1) }, '↓'),
           h('button', { class: 'chip small', disabled: busy, onclick: () => { t.shots.splice(i + 1, 0, { ...clone(sh), id: Math.random().toString(36).slice(2, 9) }); dsSave(); drawDataset(); } }, '⧉'),
