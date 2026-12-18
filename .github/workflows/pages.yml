@@ -3,7 +3,7 @@ name: Publish PWA
 on:
   push:
     branches: [main]
-    paths: ['web/**', 'tools/gen-sw.mjs', '.github/workflows/pages.yml']
+    paths: ['web/**', 'tools/gen-sw.mjs', 'tools/fetch-envs.mjs', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,6 +23,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      # the 360° environments (Poly Haven, CC0) are downloaded here, not kept in git; the cache keeps
+      # them between builds so only new ones are fetched
+      - uses: actions/cache@v4
+        with:
+          path: web/envs
+          key: envs-${{ hashFiles('web/src/environments.js', 'tools/fetch-envs.mjs') }}
+          restore-keys: envs-
+      - run: npm ci --prefix tools
+      - run: node tools/fetch-envs.mjs web
       - run: node tools/gen-sw.mjs web
       - run: touch web/.nojekyll
       - uses: actions/configure-pages@v5

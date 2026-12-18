@@ -1,0 +1,55 @@
+// 360° photo environments from Poly Haven (https://polyhaven.com, CC0). The pictures are not in git: the
+// build (tools/fetch-envs.mjs, run by .github/workflows/pages.yml) downloads each one's tonemapped JPG and
+// writes web/envs/<id>.jpg (8192×4096), <id>_4k.jpg (4096×2048) and <id>_t.jpg (thumbnail).
+// When a copy of the app has no envs/ folder (a locally built APK, say), they load from the published site.
+export const ENV_GROUPS = ['Nature', 'Water', 'Snow', 'Sunset', 'Sky', 'City', 'Night', 'Indoor'];
+// ground: whether the photo's floor is laid under the character by default (not in rooms and open skies,
+// whose walls / empty lower half don't make a floor)
+const E = (id, name, group) => ({ id, name, group, ground: group !== 'Indoor' && group !== 'Sky' });
+export const ENVIRONMENTS = [
+  E('meadow_2', 'Meadow', 'Nature'),
+  E('alps_field', 'Alps field', 'Nature'),
+  E('golden_gate_hills', 'Hilltop', 'Nature'),
+  E('je_gray_02', 'Pine forest', 'Nature'),
+  E('misty_pines', 'Misty pines', 'Nature'),
+  E('mossy_forest', 'Mossy forest', 'Nature'),
+  E('phalzer_forest_01', 'Forest path', 'Nature'),
+  E('autumn_park', 'Autumn park', 'Nature'),
+  E('flower_road', 'Flower road', 'Nature'),
+  E('chinese_garden', 'Chinese garden', 'Nature'),
+  E('approaching_storm', 'Approaching storm', 'Nature'),
+  E('blue_grotto', 'Waterfall grotto', 'Nature'),
+  E('spiaggia_di_mondello', 'Beach', 'Water'),
+  E('secluded_beach', 'Secluded beach', 'Water'),
+  E('lakeside', 'Lakeside', 'Water'),
+  E('lake_pier', 'Lake pier', 'Water'),
+  E('fish_hoek_beach', 'Bay', 'Water'),
+  E('snowy_forest_path_01', 'Snowy forest', 'Snow'),
+  E('snowy_field', 'Snowy field', 'Snow'),
+  E('kloppenheim_06', 'Golden hills', 'Sunset'),
+  E('belfast_sunset', 'Sunset field', 'Sunset'),
+  E('kiara_1_dawn', 'Mountain dawn', 'Sunset'),
+  E('cape_hill', 'Sea cliff', 'Sunset'),
+  E('autumn_forest_04', 'Autumn forest', 'Sunset'),
+  E('kloppenheim_06_puresky', 'Golden sky', 'Sky'),
+  E('belfast_sunset_puresky', 'Sunset sky', 'Sky'),
+  E('autumn_field_puresky', 'Blue sky', 'Sky'),
+  E('citrus_orchard_road_puresky', 'Evening sky', 'Sky'),
+  E('museumplein', 'City square', 'City'),
+  E('piazza_martin_lutero', 'Piazza', 'City'),
+  E('shanghai_bund', 'Shanghai Bund', 'Night'),
+  E('st_peters_square_night', 'Square at night', 'Night'),
+  E('cobblestone_street_night', 'Old street', 'Night'),
+  E('pond_bridge_night', 'Bridge at night', 'Night'),
+  E('dikhololo_night', 'Night sky', 'Night'),
+  E('rogland_clear_night', 'Clear night', 'Night'),
+  E('ballroom', 'Ballroom', 'Indoor'),
+  E('country_club', 'Country club', 'Indoor'),
+  E('dancing_hall', 'Dancing hall', 'Indoor'),
+  E('comfy_cafe', 'Café', 'Indoor'),
+  E('cayley_interior', 'Living room', 'Indoor'),
+  E('artist_workshop', 'Art studio', 'Indoor'),
+  E('aft_lounge', 'Ship lounge', 'Indoor'),
+  E('brown_photostudio_02', 'Loft studio', 'Indoor'),
+];
+export const ENV_SITE = 'https://azureys.github.io/wuwa-model-viewer/';

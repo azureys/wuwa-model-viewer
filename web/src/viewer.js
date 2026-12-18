@@ -1,7 +1,7 @@
 // Renderer, orbit camera, configurable multi-light rig, backgrounds, floor and screenshots.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { findBackground, createBackdrop, setThumbRenderer, DEFAULT_BACKGROUND, analyzeBackground } from './backgrounds.js';
+import { findBackground, createBackdrop, setThumbRenderer, DEFAULT_BACKGROUND, analyzeBackground, loadEnvironment } from './backgrounds.js';
 import { toonGlobals } from './toon.js';
 import { PostFX } from './postfx.js';
 
@@ -168,6 +168,7 @@ export class Viewer {
     if (this.backdrop.visible) this.backdrop.tick(this.renderer, dt);
     this.envAge += dt;
     if (this.envAge > 1 && this.envMatch > 0 && this.env?.kind === 'shader') this.updateEnv(); // animated scenes change colour slowly
+    if (this.envAge > 0.1 && this.envMatch > 0 && this.env?.kind === 'env') this.updateEnv(); // the sun moves round as the camera orbits
     for (const f of this.onBeforeRender) f(dt);
     this.controls.update();
     this.limitCamera();
@@ -349,7 +350,12 @@ export class Viewer {
 
   // ---------- background ----------
   // name: one of BACKGROUNDS in backgrounds.js
-  setBackground(name) { this.bg = findBackground(name).name; this.applyBackground(); }
+  // A 360° environment shows once its picture has loaded (the previous background stays until then);
+  // the promise resolves when the background is on screen.
+  setBackground(name) { this.bg = findBackground(name).name; return this.applyBackground(); }
+  // how 360° environments are shown: { rot (degrees), blur 0..1, bright, ground }
+  get envView() { return this.backdrop.envView; }
+  setEnvView(v) { this.backdrop.setEnvView(v); if (findBackground(this.bg).kind === 'env') this.updateEnv(); }
   // ---------- light from the background ----------
   // envMatch 0..1: how much the background colours the character (tint, shadow colour from sky and
   // ground, brightness, and a rim from its brightest spot). 0 leaves the lights exactly as set.
@@ -367,7 +373,7 @@ export class Viewer {
     };
     const white = new THREE.Color(1, 1, 1);
     let a = null;
-    if (k > 0 && !this.transparentBackground) { try { a = analyzeBackground(this.renderer, this.bg, this.backdrop.now()); } catch (e) { console.warn('background light', e); } }
+    if (k > 0 && !this.transparentBackground) { try { a = analyzeBackground(this.renderer, this.bg, this.backdrop.now(), { camera: this.camera, ...this.backdrop.envView }); } catch (e) { console.warn('background light', e); } }
     this.env = a;
     if (!a) {
       g.uEnvTint.value.set(1, 1, 1); g.uEnvSky.value.set(1, 1, 1); g.uEnvGround.value.set(1, 1, 1);
@@ -388,6 +394,13 @@ export class Viewer {
   get transparentBackground() { return this.bg === 'Transparent'; }
   applyBackground() {
     const bg = findBackground(this.bg);
+    if (bg.kind === 'env' && !bg.texture) {
+      this.bgLoading = bg.name;
+      return loadEnvironment(bg).then(() => { if (this.bg === bg.name) return this.applyBackground(); }, (e) => {
+        console.warn('environment', bg.id, e);
+        if (this.bg === bg.name) this.onBackgroundError?.(bg, e);
+      }).finally(() => { if (this.bgLoading === bg.name) this.bgLoading = null; });
+    }
     this.scene.background = null;
     this.backdrop.set(bg);
     const clear = bg.kind === 'none';
@@ -395,6 +408,7 @@ export class Viewer {
     document.body.style.background = clear ? 'repeating-conic-gradient(#2a2f3d 0% 25%, #1b1f2a 0% 50%) 0 0 / 24px 24px' : '';
     if (bg.kind === 'color') this.scene.background = new THREE.Color(bg.color);
     this.updateEnv();
+    return Promise.resolve();
   }
 
   // ---------- floor ----------
