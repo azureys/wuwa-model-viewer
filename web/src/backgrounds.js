@@ -434,6 +434,7 @@ export const BACKGROUNDS = [
   { name: 'Grey', kind: 'color', color: '#808080' },
   { name: 'Cream', kind: 'color', color: '#efe7d8' },
   { name: 'Green screen', kind: 'color', color: '#00b140' },
+  { name: 'Custom color', kind: 'color', color: '#8a97b8', custom: true }, // its colour is picked in the Scene tab
   { name: 'Transparent', kind: 'none', thumb: 'repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 0 / 10px 10px' },
 ];
 export const DEFAULT_BACKGROUND = 'Studio';
@@ -490,10 +491,95 @@ export function loadEnvironment(bg) {
     bg.stats = envStats(img);
     bg.texture = tex;
     envLoaded.push(bg);
-    while (envLoaded.length > 2) { const old = envLoaded.shift(); old.texture.dispose(); old.texture.image.close?.(); old.texture = null; }
+    while (envLoaded.length > 2) {
+      const old = envLoaded.shift();
+      old.texture.dispose(); old.texture.image.close?.(); old.texture = null;
+      old.painted?.dispose(); old.painted = null;
+    }
     return bg;
   })().finally(() => { bg.loading = null; });
   return bg.loading;
+}
+
+// ---- painted style
+// The photo repainted once on the GPU so it sits behind a toon character like an anime background: a
+// generalized Kuwahara filter (8 sectors around each pixel; the calmest ones win) turns detail into flat
+// strokes with clean edges, then colour is lifted a little. The brush is the same angular size at any
+// picture size (6 px at 4096 wide). Rendered in strips with a pause between them, so a phone's GPU never
+// gets one huge job.
+const PAINT_FRAG = /* glsl */`
+uniform sampler2D map;
+uniform vec2 uTexel;
+uniform float uR, uSat;
+varying vec2 vUv;
+const float PI = 3.141592653589793;
+void main() {
+  vec3 m[8]; vec3 s[8]; float n[8];
+  for (int k = 0; k < 8; k++) { m[k] = vec3(0.0); s[k] = vec3(0.0); n[k] = 0.0; }
+  int R = int(uR);
+  float r2 = uR * uR + 0.5;
+  for (int y = -R; y <= R; y++) for (int x = -R; x <= R; x++) {
+    float fx = float(x), fy = float(y);
+    if (fx * fx + fy * fy > r2) continue;
+    vec3 c = textureLod(map, vUv + vec2(fx, fy) * uTexel, 0.0).rgb;
+    int k = int(mod(floor(atan(fy, fx + 1e-4) / (PI / 4.0)) + 8.0, 8.0));
+    m[k] += c; s[k] += c * c; n[k] += 1.0;
+  }
+  vec3 acc = vec3(0.0); float ws = 0.0;
+  for (int k = 0; k < 8; k++) {
+    if (n[k] < 1.0) continue;
+    vec3 mu = m[k] / n[k], v = abs(s[k] / n[k] - mu * mu);
+    float w = 1.0 / (1.0 + pow(255.0 * (v.r + v.g + v.b), 4.0));
+    acc += mu * w; ws += w;
+  }
+  vec3 c = acc / max(ws, 1e-6);
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  c = mix(vec3(l), c, uSat);
+  c = mix(c, smoothstep(0.0, 1.0, c), 0.25); // a little more contrast, without crushing
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}`;
+let paintMat = null, paintScene = null;
+async function paintEnvironment(renderer, bg) {
+  const src = bg.texture, W = src.image.width, H = src.image.height;
+  paintMat ??= new THREE.ShaderMaterial({
+    uniforms: { map: { value: null }, uTexel: { value: new THREE.Vector2() }, uR: { value: 6 }, uSat: { value: 1.18 } },
+    vertexShader: VERT, fragmentShader: PAINT_FRAG, depthTest: false, depthWrite: false,
+  });
+  paintMat.uniforms.map.value = src;
+  paintMat.uniforms.uTexel.value.set(1 / W, 1 / H);
+  paintMat.uniforms.uR.value = Math.max(2, Math.round(6 * W / 4096));
+  const rt = new THREE.WebGLRenderTarget(W, H, { depthBuffer: false, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping,
+    minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true });
+  rt.texture.colorSpace = THREE.NoColorSpace;
+  renderer.initRenderTarget(rt); // storage with its mip levels; mipmaps are made once, after the last strip
+  rt.texture.generateMipmaps = false;
+  // its own quad: the animated backdrops keep drawing into theirs between the strips
+  paintScene ??= new THREE.Scene().add(Object.assign(new THREE.Mesh(quad, paintMat), { frustumCulled: false }));
+  const strip = Math.max(64, Math.round(256 * 4096 / W));
+  for (let y = 0; y < H; y += strip) {
+    const last = y + strip >= H;
+    rt.texture.generateMipmaps = last;
+    rt.scissorTest = true; rt.scissor.set(0, y, W, Math.min(strip, H - y));
+    const prev = renderer.getRenderTarget(), prevXr = renderer.xr.enabled;
+    renderer.xr.enabled = false;
+    renderer.setRenderTarget(rt);
+    renderer.render(paintScene, orthoCam);
+    renderer.setRenderTarget(prev);
+    renderer.xr.enabled = prevXr;
+    if (!last) await new Promise((r) => setTimeout(r, 0));
+  }
+  rt.scissorTest = false;
+  return rt;
+}
+// Makes sure the picture an environment needs is ready: the photo, and its painted version when `painted`.
+export async function prepareEnvironment(bg, renderer, painted) {
+  await loadEnvironment(bg);
+  if (!painted || bg.painted) return bg;
+  bg.painting ??= paintEnvironment(renderer, bg).then((rt) => {
+    if (bg.texture) bg.painted = rt; else rt.dispose(); // dropped meanwhile
+  }).finally(() => { bg.painting = null; });
+  await bg.painting;
+  return bg;
 }
 // Rotation about the vertical axis that turns the picture by `a` radians (the shader samples with -a).
 const turn = (v, a) => new THREE.Vector3(Math.cos(a) * v.x + Math.sin(a) * v.z, v.y, -Math.sin(a) * v.x + Math.cos(a) * v.z);
@@ -538,8 +624,9 @@ function envStats(img) {
     spot: { color: new THREE.Color(sp.r / sp.w, sp.g / sp.w, sp.b / sp.w), dir: sp.d.normalize(), strength: Math.min(1, Math.max(0, (ls - la) / Math.max(ls, 1e-4))) },
   };
 }
-// How an environment is shown: rot (degrees), blur 0..1, bright (multiplier), ground (stand on it).
-export const ENV_VIEW_DEFAULTS = { rot: 0, blur: 0, bright: 1, ground: true };
+// How an environment is shown: style ('painted' or 'photo'), rot (degrees), blur 0..1, bright (multiplier),
+// ground (stand on it).
+export const ENV_VIEW_DEFAULTS = { style: 'painted', rot: 0, blur: 0, bright: 1, ground: true };
 // Camera height of the 360° photos and how far away their surroundings are taken to be, in metres
 // (the characters are at real size), for the ground projection.
 const ENV_EYE = 1.7, ENV_RADIUS = 30;
@@ -698,10 +785,11 @@ export function createBackdrop() {
     id = bg.kind === 'shader' ? bg.scene : null;
     image = bg.kind === 'image' ? bg : null;
     env = bg.kind === 'env' && bg.texture ? bg : null;
+    const envTex = env && (mesh.envView.style === 'painted' && env.painted ? env.painted.texture : env.texture);
     show.uniforms.map.value = image ? image.texture : target.texture;
     show.uniforms.uUv.value.set(1, 1, 0, 0);
     mesh.material = env ? envMat : show;
-    if (env) { envMat.uniforms.map.value = env.texture; envMat.uniforms.uTexH.value = env.texture.image.height; }
+    if (env) { envMat.uniforms.map.value = envTex; envMat.uniforms.uTexH.value = envTex.image.height; }
     mesh.visible = !!id || !!image || !!env;
     since = Infinity;
   };
