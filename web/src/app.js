@@ -147,8 +147,10 @@ async function removeImage(bg) {
   renderTab();
 }
 viewer.setFloor(platform.store.get('floor', 'shadow'));
-// Fixed quality: the sharpest image the viewer can draw (render scale 3×, full-size textures, edges softened).
-const RENDER_SCALE = 3, TEXTURE_SIZE = 4096;
+// Fixed quality: the live view at the screen's own resolution (at most 2× on high-density screens) with
+// softened edges and full-size textures. Photos and dataset images are drawn apart at full size
+// (viewer.renderShot), so the live view does not need more.
+const RENDER_SCALE = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2), TEXTURE_SIZE = 4096;
 const LOOK_DEFAULTS = { rim: 0.6, soft: 1, shadow: 1, spec: 1, sat: 1, exposure: 1, game: false };
 const look = Object.assign({ ...LOOK_DEFAULTS }, platform.store.get('look', {}));
 function applyLook() {

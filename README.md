@@ -5,7 +5,7 @@ downloads that character's files from encore.moe (the same files as encore.moe's
 import a `.zip` you downloaded yourself.
 
 ## Features
-- Toon rendering with outlines, per-material shadow colors and rim light, always at full quality (render scale 3×, full-size textures, softened edges).
+- Toon rendering with outlines, per-material shadow colors and rim light, at fixed quality (the screen's own resolution, at most 2×, full-size textures, softened edges; photos are drawn apart at full size), at most 60 frames a second.
 - Game shading (beta, Look tab): closer to the game, ported from the free "Gathering Wives" Blender shader: shadow colours from the character's ramp map, face shadows from its SDF face map, hair highlight from the HM map, parallax iris from the eye mask; follows one main light. `web/src/gameshade.js`, GLSL in `web/src/toon.js`.
 - The package's animations (menu, gestures, combat) with ribbons and facial expressions.
 - Weapon picker in the top bar: the chosen weapon appears in every animation that uses one; animation props appear with their animation.
