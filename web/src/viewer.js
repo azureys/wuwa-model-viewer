@@ -27,6 +27,14 @@ export const LIGHT_PRESETS = {
     newLight('directional', { name: 'Key', azimuth: 35, elevation: 40, intensity: 1, castShadow: true }),
     newLight('directional', { name: 'Back', azimuth: 200, elevation: 25, intensity: 0.7, color: '#bfe3ff' }),
   ],
+  // Daylight like the game's open world: a bright sky all around (light, cool shadows), a soft sun from
+  // above the camera and only a hint of rim. Picking it also lowers the shadow strength (app.js).
+  'Soft daylight': () => [
+    newLight('hemisphere', { color: '#eef3ff', groundColor: '#e6dccf', intensity: 0.45 }),
+    newLight('ambient', { intensity: 0.8 }),
+    newLight('directional', { name: 'Sun', azimuth: 15, elevation: 45, intensity: 1, color: '#fff7ec', castShadow: true, followCamera: true }),
+    newLight('directional', { name: 'Sky rim', azimuth: 190, elevation: 30, intensity: 0.25, color: '#e3eeff', followCamera: true }),
+  ],
   'Game menu': () => [
     newLight('ambient', { intensity: 1.05 }),
     newLight('directional', { name: 'Key', azimuth: 20, elevation: 30, intensity: 1, castShadow: true, followCamera: true }),

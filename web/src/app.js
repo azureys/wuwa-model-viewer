@@ -144,11 +144,11 @@ async function removeImage(bg) {
   renderTab();
 }
 viewer.setFloor(platform.store.get('floor', 'shadow'));
-const LOOK_DEFAULTS = { outline: 1, outlineOn: true, rim: 0.6, soft: 1, selfShadow: false, spec: 1, sat: 1, exposure: 1, game: false, renderScale: Math.min(devicePixelRatio, platform.isMobile ? 1.75 : 2), texSize: platform.isMobile ? 1024 : 2048, solid: false };
+const LOOK_DEFAULTS = { outline: 1, outlineOn: true, rim: 0.6, soft: 1, shadow: 1, selfShadow: false, spec: 1, sat: 1, exposure: 1, game: false, renderScale: Math.min(devicePixelRatio, platform.isMobile ? 1.75 : 2), texSize: platform.isMobile ? 1024 : 2048, solid: false };
 const look = Object.assign({ ...LOOK_DEFAULTS }, platform.store.get('look', {}));
 function applyLook() {
   toonGlobals.uOutlineScale.value = look.outline; toonGlobals.uOutlineOn.value = look.outlineOn ? 1 : 0;
-  toonGlobals.uRimStrength.value = look.rim; toonGlobals.uShadowSoft.value = look.soft;
+  toonGlobals.uRimStrength.value = look.rim; toonGlobals.uShadowSoft.value = look.soft; toonGlobals.uShadowDepth.value = look.shadow;
   toonGlobals.uSelfShadow.value = look.selfShadow ? 1 : 0; toonGlobals.uSpecStrength.value = look.spec;
   toonGlobals.uSaturation.value = look.sat; toonGlobals.uExposure.value = look.exposure;
   setGameShading(look.game);
@@ -1224,9 +1224,20 @@ function savePrefsFace() {
 }
 
 // ---- Lights
+// Light presets that also set how strong and soft the shadows are; every other preset puts them back.
+const PRESET_LOOK = { 'Soft daylight': { shadow: 0.45, soft: 2.2, rim: 0.3 } };
+function pickLightPreset(n) {
+  viewer.setLights(LIGHT_PRESETS[n]());
+  const was = look.presetLook;
+  if (PRESET_LOOK[n]) { Object.assign(look, PRESET_LOOK[n]); look.presetLook = n; }
+  else if (was) { for (const k of Object.keys(PRESET_LOOK[was] ?? {})) look[k] = LOOK_DEFAULTS[k]; look.presetLook = null; }
+  applyLook();
+  S.openLight = null; saveLights(); renderTab();
+  if (PRESET_LOOK[n]) toast(`${n}: softer, lighter shadows (Look tab)`);
+}
 function renderLightsTab(body) {
-  body.append(resetBtn('Reset lights', () => { viewer.setLights(LIGHT_PRESETS['Studio']()); viewer.markers.visible = false; S.openLight = null; saveLights(); renderTab(); toast('Lights reset'); }));
-  body.append(h('div', { class: 'chips', style: { flexWrap: 'nowrap', overflowX: 'auto' } }, Object.keys(LIGHT_PRESETS).map((n) => h('button', { class: 'chip', style: { flex: 'none' }, onclick: () => { viewer.setLights(LIGHT_PRESETS[n]()); S.openLight = null; saveLights(); renderTab(); } }, n))));
+  body.append(resetBtn('Reset lights', () => { pickLightPreset('Studio'); viewer.markers.visible = false; toast('Lights reset'); }));
+  body.append(h('div', { class: 'chips', style: { flexWrap: 'nowrap', overflowX: 'auto' } }, Object.keys(LIGHT_PRESETS).map((n) => h('button', { class: 'chip', style: { flex: 'none' }, onclick: () => pickLightPreset(n) }, n))));
   body.append(h('div', { class: 'row' },
     h('select', { class: 'full', style: { flex: '1' }, onchange: (e) => {
       const t = e.target.value; if (!t) return;
@@ -1409,11 +1420,12 @@ function renderLookTab(body) {
   body.append(slider('Outline width', { min: 0, max: 4, value: look.outline, onInput: (v) => { look.outline = v; applyLook(); } }));
   body.append(h('h3', {}, 'Shading'));
   body.append(toggle('Game shading (beta)', !!look.game, (v) => { look.game = v; applyLook(); }));
-  body.append(h('p', { class: 'hint' }, "Closer to the game: shadow colours from the character's ramp map and face shadows from its SDF map. The first directional light is the main light (its direction, colour and intensity shape the shading); ambient lights colour the shadows; every other light adds its own light and rim. The shadow softness and specular sliders don't apply."));
+  body.append(h('p', { class: 'hint' }, "Closer to the game: shadow colours from the character's ramp map and face shadows from its SDF map. The first directional light is the main light (its direction, colour and intensity shape the shading); ambient lights colour the shadows; every other light adds its own light and rim. The specular slider doesn't apply."));
   body.append(resetBtn('Reset shading and color', () => {
-    for (const k of ['outline', 'outlineOn', 'rim', 'soft', 'selfShadow', 'spec', 'sat', 'exposure']) look[k] = LOOK_DEFAULTS[k];
+    for (const k of ['outline', 'outlineOn', 'rim', 'soft', 'shadow', 'selfShadow', 'spec', 'sat', 'exposure']) look[k] = LOOK_DEFAULTS[k];
     applyLook(); renderTab(); toast('Shading and color back to default');
   }));
+  body.append(slider('Shadow strength', { min: 0, max: 1, value: look.shadow, fmt: (v) => `${Math.round(v * 100)}%`, onInput: (v) => { look.shadow = v; applyLook(); } }));
   body.append(slider('Shadow softness', { min: 0.1, max: 5, value: look.soft, onInput: (v) => { look.soft = v; applyLook(); } }));
   body.append(slider('Rim light', { min: 0, max: 3, value: look.rim, onInput: (v) => { look.rim = v; applyLook(); } }));
   body.append(slider('Specular highlights', { min: 0, max: 3, value: look.spec, onInput: (v) => { look.spec = v; applyLook(); } }));
