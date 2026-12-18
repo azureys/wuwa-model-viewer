@@ -127,7 +127,16 @@ export class Viewer {
     this.resize();
     window.addEventListener('resize', () => this.resize());
     this.clock = new THREE.Clock();
-    this.renderer.setAnimationLoop(() => this.frame());
+    // at most 60 frames a second, whatever the screen's refresh rate (AR runs at the headset's own rate)
+    this.maxFps = 60; this.lastFrame = -Infinity;
+    this.renderer.setAnimationLoop((t) => {
+      if (!this.renderer.xr.isPresenting && this.maxFps) {
+        const step = 1000 / this.maxFps;
+        if (t - this.lastFrame < step - 1) return;
+        this.lastFrame = Math.max(this.lastFrame + step, t - step);
+      }
+      this.frame();
+    });
   }
 
   resize() {
