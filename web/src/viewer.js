@@ -35,13 +35,13 @@ export const LIGHT_PRESETS = {
     newLight('directional', { name: 'Sun', azimuth: 15, elevation: 45, intensity: 1, color: '#fff7ec', castShadow: true, followCamera: true }),
     newLight('directional', { name: 'Sky rim', azimuth: 190, elevation: 30, intensity: 0.25, color: '#e3eeff', followCamera: true }),
   ],
-  // Sunset like the game: a low warm sun from the side of the camera (peach skin, golden hair), a warm sky
-  // and a cool violet fill on the shadow side; shadows a little more defined than daylight, still soft.
+  // Sunset: lit like Daylight (sky all around, soft sun above the camera, light shadows) with the colours
+  // of the game's sunsets: a warm sky, a pale warm sun, a violet fill and a warm rim.
   'Soft sunset': () => [
     newLight('hemisphere', { color: '#ffcfa0', groundColor: '#4d4458', intensity: 0.45 }),
-    newLight('ambient', { intensity: 0.6, color: '#cfc4e8' }),
-    newLight('directional', { name: 'Sun', azimuth: 55, elevation: 18, intensity: 1.1, color: '#ffdcc0', castShadow: true, followCamera: true }),
-    newLight('directional', { name: 'Warm rim', azimuth: 200, elevation: 20, intensity: 0.3, color: '#ffc59a', followCamera: true }),
+    newLight('ambient', { intensity: 0.8, color: '#e2d6ee' }),
+    newLight('directional', { name: 'Sun', azimuth: 15, elevation: 45, intensity: 1, color: '#ffdcc0', castShadow: true, followCamera: true }),
+    newLight('directional', { name: 'Warm rim', azimuth: 190, elevation: 30, intensity: 0.25, color: '#ffc59a', followCamera: true }),
   ],
   // Night like the game's open world: a cool blue-violet sky light all around, a soft moon from above the
   // camera and no hard rim; the character stays readable, only a little darker and cooler.
@@ -139,10 +139,18 @@ export class Viewer {
     this.applyBackground();
   }
   setRenderScale(s) { this.renderScale = s; this.resize(); }
-  // The 3D view always uses the whole screen: menus float over it as glass panels and never move the model.
+  // The 3D view always uses the whole screen and the panels float over it. On a computer the rail and the
+  // inspector cover its sides, so the picture is shifted (not resized) to centre the scene in the space
+  // left between them: insetL / insetR are the pixels they cover.
+  setInsets(left, right) {
+    if (left === this.insetL && right === this.insetR) return;
+    this.insetL = left; this.insetR = right; this.applyInset();
+  }
   applyInset() {
-    this.camera.clearViewOffset();
-    this.camera.updateProjectionMatrix();
+    const c = this.camera, w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    const d = ((this.insetL ?? 0) - (this.insetR ?? 0)) / 2;
+    if (Math.abs(d) < 0.5 || !w || !h) c.clearViewOffset(); else c.setViewOffset(w, h, -d, 0, w, h);
+    c.updateProjectionMatrix();
   }
 
   frame() {
