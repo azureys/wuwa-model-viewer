@@ -413,30 +413,14 @@ export class Viewer {
 
   // ---------- screenshot ----------
   // aspect: crop the centre of the view to this width/height ratio (photo mode framing).
-  screenshot({ scale = 1, transparent = false, aspect = null } = {}) {
-    const r = this.renderer;
-    const prevBg = this.scene.background, prevRatio = r.getPixelRatio();
-    const prevFloor = this.floor.visible, prevMarkers = this.markers.visible, prevBackdrop = this.backdrop.visible, prevOverlays = this.overlays.visible;
-    this.markers.visible = false; this.overlays.visible = false;
-    if (transparent) { this.scene.background = null; this.backdrop.visible = false; r.setClearColor(0, 0); this.floor.visible = false; }
-    r.setPixelRatio(prevRatio * scale);
-    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    r.setSize(w, h, false);
-    if (this.backdrop.visible) this.backdrop.renderFull(r);
-    this.draw();
-    this.backdrop.endFull();
-    let url;
-    if (aspect) {
-      const W = this.canvas.width, H = this.canvas.height;
-      const cw = Math.round(W / H > aspect ? H * aspect : W), ch = Math.round(W / H > aspect ? H : W / aspect);
-      const c = document.createElement('canvas'); c.width = cw; c.height = ch;
-      c.getContext('2d').drawImage(this.canvas, (W - cw) / 2, (H - ch) / 2, cw, ch, 0, 0, cw, ch);
-      url = c.toDataURL('image/png');
-    } else url = this.canvas.toDataURL('image/png');
-    this.scene.background = prevBg; this.floor.visible = prevFloor; this.markers.visible = prevMarkers; this.backdrop.visible = prevBackdrop; this.overlays.visible = prevOverlays;
-    r.setPixelRatio(prevRatio); r.setSize(w, h, false);
-    this.applyBackground();
-    return url;
+  // A photo of what the photo frame shows (`aspect` = width / height of the frame, null = the whole view),
+  // `long` pixels on its longer side.
+  photo({ aspect = null, long = 3072, transparent = false } = {}) {
+    const vw = this.canvas.clientWidth, vh = this.canvas.clientHeight, a = aspect ?? vw / vh;
+    const visibleH = vw / vh > a ? vh : vw / a; // the frame is a band of the view when it is wider than the view
+    const fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * visibleH / vh));
+    const width = Math.round(a >= 1 ? long : long * a), height = Math.round(a >= 1 ? long / a : long);
+    return this.renderShot({ width, height, fov, transparent });
   }
   // One image of exactly width × height pixels with the given vertical field of view, whatever the window
   // size (dataset shots). Drawn `supersample` times larger and scaled down, for smooth edges.
@@ -448,8 +432,14 @@ export class Viewer {
     if (transparent) { this.scene.background = null; this.backdrop.visible = false; r.setClearColor(0, 0); this.floor.visible = false; }
     const gl = r.getContext(), max = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), r.capabilities.maxTextureSize, ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
     const ss = Math.min(supersample, max / Math.max(width, height)); // below 1 only for sizes the GPU cannot draw
-    const W = Math.round(width * ss), H = Math.round(height * ss);
+    let W = Math.round(width * ss), H = Math.round(height * ss);
     r.setPixelRatio(1); r.setSize(W, H, false);
+    // the browser may give a smaller drawing buffer than asked for (it would draw only a corner of the
+    // scene, zoomed in): draw at the size it really has
+    if (gl.drawingBufferWidth < W || gl.drawingBufferHeight < H) {
+      const k = Math.min(gl.drawingBufferWidth / W, gl.drawingBufferHeight / H);
+      W = Math.floor(W * k); H = Math.floor(H * k); r.setSize(W, H, false);
+    }
     cam.aspect = W / H; cam.fov = fov; cam.clearViewOffset(); cam.updateProjectionMatrix();
     if (this.backdrop.visible) this.backdrop.renderFull(r);
     this.draw();
