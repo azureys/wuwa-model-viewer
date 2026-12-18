@@ -8,6 +8,7 @@ export const toonGlobals = {
   uOutlineOn: { value: 1.0 },
   uRimStrength: { value: 0.6 },
   uShadowSoft: { value: 1.0 },
+  uShadowDepth: { value: 1.0 }, // 1 = full shadows, 0 = none (lifts the shadow side towards the lit one)
   uSelfShadow: { value: 0.0 },
   uSpecStrength: { value: 1.0 },
   uSaturation: { value: 1.0 },
@@ -114,6 +115,7 @@ uniform float uSectionId;
 uniform float uOutlineScale;
 uniform float uRimStrength;
 uniform float uShadowSoft;
+uniform float uShadowDepth;
 uniform float uSelfShadow;
 uniform float uSpecStrength;
 uniform float uSaturation;
@@ -224,7 +226,7 @@ void main() {
   float ndv = clamp(dot(N, V), 0.0, 1.0);
   float fres = pow(1.0 - ndv, 4.0);
 
-  vec3 tint = uShadowTint;
+  vec3 tint = mix(vec3(1.0), uShadowTint, uShadowDepth);
   vec3 envShade = mix(uEnvGround, uEnvSky, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
   vec3 lightSum = ambientLightColor * tint * envShade;
   vec3 spec = vec3(0.0);
@@ -249,7 +251,7 @@ void main() {
   #define TOON_ACCUM(L, C) { \\
     float ndl = dot(N, L); \\
     float s = toonStep(ndl); \\
-    if (uKind == 2) s = smoothstep(-0.55, 0.35, ndl) * 0.85 + 0.15; \\
+    if (uKind == 2) s = smoothstep(-0.55 * uShadowSoft, 0.35 * uShadowSoft, ndl) * 0.85 + 0.15; \\
     lightSum += C * s * (vec3(1.0) - tint); \\
     vec3 H = normalize(L + V); \\
     float nh = max(dot(N, H), 0.0); \\
@@ -324,7 +326,7 @@ void main() {
     vec3 sh = mix(rampC, uGameShadowColor * vec3(1.0, 0.7084, 0.686), 0.888) * envShade * gAmb;
     vec3 hsv = gwRgb2Hsv(mix(vec3(1.0), sh, s));
     hsv.y *= 0.8; hsv.z *= 1.075;
-    vec3 tone = mix(vec3(1.0), gwHsv2Rgb(hsv) * 0.75, s) + 0.1 * rampC;
+    vec3 tone = mix(vec3(1.0), gwHsv2Rgb(hsv) * 0.75, s * uShadowDepth) + 0.1 * rampC;
     color = albedo * tone * uMainLightCol;
   } else if (gameBody) {
     // Body and hair: half-lambert step from the main light, the diffuse alpha as baked occlusion,
@@ -338,14 +340,14 @@ void main() {
     vec4 hm = uHasHm > 0.5 ? texture2D(uHmMap, vUv) : vec4(0.0, 0.0, 1.0, 1.0);
     if (uKind == 1 && uHasHm > 0.5) msk = gwSmooth(0.0, 0.005, hm.g);
     float lit = ndl * 0.5 + 1.0;
-    float s = clamp((1.1 - lit * msk) / 0.1, 0.0, 1.0);
+    float s = clamp((1.1 - lit * msk) / (0.1 * max(uShadowSoft, 0.1)), 0.0, 1.0);
     s = pow(s, uKind == 1 ? 1.0 : 1.25);
     vec4 idc = uHasId > 0.5 ? texture2D(uIdMap, vUv) : vec4(0.0, 0.0882, 0.0, 1.0);
     float skin = gwSmooth(0.01, 0.4, idc.r);
     vec4 ftm = uHasFtm > 0.5 ? texture2D(uFtmMap, vUv) : vec4(1.0, 0.0, 0.5, 0.0);
     vec3 rampC = gwRamp((lit - 0.0314) * 0.5 * msk, mix((1.0 - ftm.g) * 0.5, 0.9, skin));
     vec3 sh = mix(rampC, uGameShadowColor * mix(vec3(1.0), vec3(1.0, 0.7084, 0.686), skin), 0.888) * 0.75 * envShade * gAmb;
-    vec3 tone = mix(vec3(1.0), sh, s) + 0.1 * rampC;
+    vec3 tone = mix(vec3(1.0), sh, s * uShadowDepth) + 0.1 * rampC;
     // hair: the HM map's highlight band, a little stronger facing the camera
     float hl = mix(0.5, 1.0, ndv) * hm.r * 0.63 * step(0.5, hm.b);
     vec3 diff = albedo + albedo * 0.634 * hl;
