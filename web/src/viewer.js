@@ -35,6 +35,14 @@ export const LIGHT_PRESETS = {
     newLight('directional', { name: 'Sun', azimuth: 15, elevation: 45, intensity: 1, color: '#fff7ec', castShadow: true, followCamera: true }),
     newLight('directional', { name: 'Sky rim', azimuth: 190, elevation: 30, intensity: 0.25, color: '#e3eeff', followCamera: true }),
   ],
+  // Night like the game's open world: a cool blue-violet sky light all around, a soft moon from above the
+  // camera and no hard rim; the character stays readable, only a little darker and cooler.
+  'Soft night': () => [
+    newLight('hemisphere', { color: '#a9b4ee', groundColor: '#4b4866', intensity: 0.5 }),
+    newLight('ambient', { intensity: 0.7, color: '#b9c0e6' }),
+    newLight('directional', { name: 'Moon', azimuth: 20, elevation: 45, intensity: 0.85, color: '#d5ddff', castShadow: true, followCamera: true }),
+    newLight('directional', { name: 'Sky rim', azimuth: 190, elevation: 30, intensity: 0.15, color: '#aebdff', followCamera: true }),
+  ],
   'Game menu': () => [
     newLight('ambient', { intensity: 1.05 }),
     newLight('directional', { name: 'Key', azimuth: 20, elevation: 30, intensity: 1, castShadow: true, followCamera: true }),
