@@ -40,7 +40,7 @@ export const LIGHT_PRESETS = {
   'Soft sunset': () => [
     newLight('hemisphere', { color: '#ffcfa0', groundColor: '#4d4458', intensity: 0.45 }),
     newLight('ambient', { intensity: 0.6, color: '#cfc4e8' }),
-    newLight('directional', { name: 'Sun', azimuth: 55, elevation: 18, intensity: 1.15, color: '#ffb57a', castShadow: true, followCamera: true }),
+    newLight('directional', { name: 'Sun', azimuth: 55, elevation: 18, intensity: 1.1, color: '#ffdcc0', castShadow: true, followCamera: true }),
     newLight('directional', { name: 'Warm rim', azimuth: 200, elevation: 20, intensity: 0.3, color: '#ffc59a', followCamera: true }),
   ],
   // Night like the game's open world: a cool blue-violet sky light all around, a soft moon from above the
