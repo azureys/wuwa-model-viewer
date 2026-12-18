@@ -441,4 +441,28 @@ export class Viewer {
     this.applyBackground();
     return url;
   }
+  // One image of exactly width × height pixels with the given vertical field of view, whatever the window
+  // size (dataset shots). Drawn `supersample` times larger and scaled down, for smooth edges.
+  renderShot({ width, height, fov, supersample = 1.5, transparent = false, type = 'image/png', quality = 0.85 }) {
+    const r = this.renderer, cam = this.camera;
+    const prev = { ratio: r.getPixelRatio(), w: this.canvas.clientWidth, h: this.canvas.clientHeight, aspect: cam.aspect, fov: cam.fov,
+      bg: this.scene.background, floor: this.floor.visible, markers: this.markers.visible, backdrop: this.backdrop.visible, overlays: this.overlays.visible };
+    this.markers.visible = false; this.overlays.visible = false;
+    if (transparent) { this.scene.background = null; this.backdrop.visible = false; r.setClearColor(0, 0); this.floor.visible = false; }
+    const W = Math.round(width * supersample), H = Math.round(height * supersample);
+    r.setPixelRatio(1); r.setSize(W, H, false);
+    cam.aspect = W / H; cam.fov = fov; cam.clearViewOffset(); cam.updateProjectionMatrix();
+    if (this.backdrop.visible) this.backdrop.renderFull(r);
+    this.draw();
+    const c = document.createElement('canvas'); c.width = width; c.height = height;
+    const g = c.getContext('2d'); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+    g.drawImage(this.canvas, 0, 0, W, H, 0, 0, width, height);
+    const url = c.toDataURL(type, quality);
+    this.backdrop.endFull();
+    this.scene.background = prev.bg; this.floor.visible = prev.floor; this.markers.visible = prev.markers; this.backdrop.visible = prev.backdrop; this.overlays.visible = prev.overlays;
+    r.setPixelRatio(prev.ratio); r.setSize(prev.w, prev.h, false);
+    cam.aspect = prev.aspect; cam.fov = prev.fov; this.applyInset();
+    this.applyBackground();
+    return url;
+  }
 }

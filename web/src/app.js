@@ -18,6 +18,7 @@ import { FaceExpression, PRESETS } from './expressions.js';
 import { FX_DEFAULTS, FILTERS } from './postfx.js';
 import { beginCapture, captureFrame, captureToGLB, captureToUSDZ, quickLookSupported, openQuickLook } from './ar.js';
 import { $, h, toast, status, slider, toggle, chips, popMenu, popover, dropdown } from './ui.js';
+import * as DS from './dataset.js';
 
 hydrateIcons();
 
@@ -1881,7 +1882,7 @@ function exitPhoto() {
   if (!photo.on) return;
   photo.on = false;
   pose.markers.visible = photo.markers && pose.active; pose.gizmoHelper.visible = photo.gizmo && pose.active;
-  document.body.classList.remove('photo', 'photo-bare');
+  document.body.classList.remove('photo', 'photo-bare', 'ds-open');
   $('#photo').hidden = true;
   updateInset();
 }
@@ -1906,6 +1907,215 @@ $('#btnTimer').onclick = () => { photo.timer = photo.timer === 0 ? 3 : photo.tim
 $('#btnPhotoHide').onclick = () => { document.body.classList.add('photo-bare'); gestureHint('Tap the screen to show the controls'); };
 $('#btnPhotoFace').onclick = () => { if (S.rig) gestureHint(viewer.toggleFaceFrame() === 'face' ? 'Face' : 'Full body'); };
 addEventListener('resize', () => { if (photo.on) layoutFrame(); });
+
+
+// ---------------------------------------------------------------- dataset templates (photo mode)
+// A template is a list of shots composed in photo mode. "Generate" renders every shot for the open
+// character and saves a zip of PNG images with their .txt captions (LoRA training).
+const LOOK_SHOT_KEYS = ['outline', 'outlineOn', 'rim', 'soft', 'shadow', 'selfShadow', 'spec', 'sat', 'exposure', 'game'];
+const ds = {
+  open: false, busy: false, cancel: false,
+  all: platform.store.get('datasets', null) ?? [DS.emptyTemplate('My dataset')],
+  cur: platform.store.get('datasetCur', 0),
+};
+const dsTpl = () => ds.all[Math.min(ds.cur, ds.all.length - 1)];
+function dsSave() {
+  try { localStorage.setItem('wuwa.datasets', JSON.stringify(ds.all)); } catch { toast('Not enough space to keep the template on this device: export it'); }
+  platform.store.set('datasetCur', ds.cur);
+}
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const animBase = (p) => (p ?? '').split('/').pop().replace(/\.ueanim$/i, '');
+function dsFrame(a) { return DS.charFrame(a.rig, a.box, facingOf(a)); }
+function dsPoseState(a) {
+  if (a.posePreset) return { kind: 'preset', id: a.posePreset };
+  if (a === active && pose.active) {
+    const bones = {};
+    for (const [n, v] of Object.entries(pose.capture().bones)) bones[n] = /^Bip001$/.test(n) ? v : { q: v.q };
+    return { kind: 'custom', bones, height: +(a.box.max.y - a.box.min.y).toFixed(4) };
+  }
+  if (a.bindPose || !a.animPath) return { kind: 'bind' };
+  return { kind: 'anim', name: animBase(a.animPath), path: a.animPath, time: +a.time.toFixed(3) };
+}
+function dsSummary(sh) {
+  const p = sh.pose;
+  const pn = p.kind === 'preset' ? (POSE_PRESETS.find((x) => x.id === p.id)?.label ?? p.id) : p.kind === 'anim' ? `${p.name} @ ${p.time.toFixed(1)}s` : p.kind === 'custom' ? 'Custom pose' : 'Bind pose';
+  const ex = sh.face?.id ? (PRESETS.find((x) => x.id === sh.face.id)?.label ?? sh.face.id) : 'Animated face';
+  return `${pn} · ${ex} · ${sh.ratio} · ${sh.bg}`;
+}
+// the current view as a shot
+function dsCapture() {
+  const a = cur();
+  const aspect = ratioValue() ?? viewer.canvas.clientWidth / viewer.canvas.clientHeight;
+  const fr = dsFrame(a);
+  const cam = DS.captureCamera(fr, viewer.camera, viewer.controls.target, ratioValue(), viewer.canvas.clientWidth, viewer.canvas.clientHeight);
+  const p = dsPoseState(a);
+  const tcam = viewer.camera.clone(); tcam.fov = cam.fov;
+  const auto = DS.joinTags(p.kind === 'preset' ? DS.POSE_TAGS[p.id] : '', a.face.id ? DS.EXPRESSION_TAGS[a.face.id] : '',
+    DS.framingTags(a.rig, tcam, aspect).join(', '), DS.angleTags(fr, cam).join(', '), DS.backgroundTags(viewer.bg));
+  const th = DS.shotSize(aspect, 0.03);
+  const thumb = viewer.renderShot({ width: th.w, height: th.h, fov: cam.fov, supersample: 2, type: 'image/jpeg', quality: 0.7 });
+  return {
+    id: Math.random().toString(36).slice(2, 9), thumb, tags: auto,
+    pose: p, cam, ratio: photo.ratio, aspect: +aspect.toFixed(4),
+    face: { id: a.face.id, intensity: a.face.intensity },
+    lights: clone(viewer.lights), look: Object.fromEntries(LOOK_SHOT_KEYS.map((k) => [k, look[k]])), fx: clone(fx),
+    bg: viewer.bg, env: viewer.envMatch, floor: viewer.floorMode, floorColor: viewer.floorColor,
+  };
+}
+// Puts the scene in a shot's state for character `a` (pose, face, lights, look, background). Returns a
+// warning when something could not be reproduced exactly.
+async function dsApply(sh, a = cur()) {
+  let warn = null;
+  viewer.setLights(clone(sh.lights));
+  for (const k of LOOK_SHOT_KEYS) if (k in (sh.look ?? {})) look[k] = sh.look[k];
+  applyLook();
+  Object.assign(fx, sh.fx ?? {}); applyFx();
+  if (findBackground(sh.bg).name === sh.bg) viewer.setBackground(sh.bg); else warn = `Background "${sh.bg}" is not on this device`;
+  viewer.setEnvMatch(sh.env ?? 0); viewer.setFloor(sh.floor ?? viewer.floorMode, sh.floorColor);
+  a.face.set(sh.face?.id ?? null); if (sh.face?.intensity) a.face.intensity = sh.face.intensity;
+  const p = sh.pose;
+  if (p.kind === 'preset') {
+    const pr = POSE_PRESETS.find((x) => x.id === p.id);
+    pose.setActive(true); a.playing = false; a.bindPose = false;
+    applyPosePreset(a.rig, pr); a.posePreset = pr.id;
+    for (const x of a.extras) if (x.kind === 'prop' && x.visible) { x.visible = false; for (const q of x.pieces) if (q.rig) q.rig.group.visible = false; }
+  } else if (p.kind === 'anim') {
+    pose.setActive(false); a.posePreset = null; a.bindPose = false;
+    const list = a.cat.charAnims;
+    const path = list.includes(p.path) ? p.path : list.find((x) => animBase(x).toLowerCase() === p.name.toLowerCase());
+    if (!path) { warn = `No animation "${p.name}" for this character`; }
+    else {
+      if (a.animPath !== path) await playAnim(path, a);
+      a.playing = false; setTime(Math.min(p.time, a.duration), a);
+    }
+  } else if (p.kind === 'custom') {
+    pose.setActive(true); a.playing = false; a.bindPose = false; a.posePreset = null;
+    a.rig.resetToBind();
+    const k = (a.box.max.y - a.box.min.y) / (p.height || 1);
+    const bones = clone(p.bones);
+    for (const v of Object.values(bones)) if (v.p) v.p = v.p.map((x) => x * k);
+    pose.apply({ bones });
+  } else { pose.setActive(false); a.posePreset = null; a.rig.resetToBind(); a.bindPose = true; a.playing = false; }
+  pose.markers.visible = false; pose.gizmoHelper.visible = false;
+  a.springs.reset();
+  a.root.updateMatrixWorld(true);
+  updatePlayer();
+  return warn;
+}
+function dsPlaceCamera(sh, a = cur()) {
+  const c = DS.placeCamera(dsFrame(a), sh.cam);
+  viewer.tween = null; viewer.stopMotion();
+  viewer.controls.target.copy(c.target); viewer.camera.position.copy(c.pos);
+  viewer.controls.update();
+}
+const frames = (n) => new Promise((r) => { const f = () => (n-- <= 0 ? r() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// what the user had before a preview or a run, to put back afterwards
+function dsSnapshot() {
+  const a = cur();
+  return { lights: clone(viewer.lights), look: { ...look }, fx: { ...fx }, bg: viewer.bg, env: viewer.envMatch, floor: viewer.floorMode, floorColor: viewer.floorColor,
+    camPos: viewer.camera.position.clone(), camTarget: viewer.controls.target.clone(),
+    face: a.face.id, intensity: a.face.intensity, blink: a.face.autoBlink, pose: dsPoseState(a), playing: a.playing };
+}
+async function dsRestore(sv) {
+  const a = cur();
+  await dsApply({ pose: sv.pose, lights: sv.lights, look: sv.look, fx: sv.fx, bg: sv.bg, env: sv.env, floor: sv.floor, floorColor: sv.floorColor, face: { id: sv.face, intensity: sv.intensity } }, a);
+  Object.assign(look, sv.look); applyLook(); Object.assign(fx, sv.fx); applyFx(); saveLights();
+  a.face.autoBlink = sv.blink;
+  if (sv.pose.kind === 'anim') a.playing = sv.playing;
+  pose.markers.visible = false;
+  viewer.tween = null; viewer.controls.target.copy(sv.camTarget); viewer.camera.position.copy(sv.camPos); viewer.controls.update();
+  updatePlayer();
+}
+async function dsGenerate() {
+  const tpl = dsTpl();
+  if (!S.rig || ds.busy) return;
+  if (!tpl.shots.length) { toast('Add some shots first'); return; }
+  const a = cur();
+  ds.busy = true; ds.cancel = false; drawDataset();
+  const sv = dsSnapshot();
+  a.face.autoBlink = false;
+  const files = [], warns = [];
+  const base = ((tpl.trigger || S.modelName || 'dataset').replace(/[^\w.-]+/g, '_'));
+  try {
+    for (const [i, sh] of tpl.shots.entries()) {
+      if (ds.cancel) break;
+      ds.progress = `Shot ${i + 1} of ${tpl.shots.length}…`; drawDatasetProgress();
+      const w = await dsApply(sh, a); if (w) warns.push(`#${i + 1}: ${w}`);
+      await wait(1300);                 // hair and clothes settle, the expression eases in
+      dsPlaceCamera(sh, a); await frames(3); // lights that follow the camera and game shading catch up
+      const { w: W, h: H } = DS.shotSize(sh.aspect, tpl.mp || 1);
+      const url = viewer.renderShot({ width: W, height: H, fov: sh.cam.fov });
+      const n = `${base}_${String(i + 1).padStart(2, '0')}`;
+      files.push([`${n}.png`, DS.dataUrlBytes(url)]);
+      files.push([`${n}.txt`, new TextEncoder().encode(DS.joinTags(tpl.trigger, tpl.base, sh.tags))]);
+    }
+  } finally {
+    await dsRestore(sv);
+    ds.busy = false;
+  }
+  if (files.length) {
+    ds.progress = 'Packing the zip…'; drawDatasetProgress();
+    const zip = await DS.zipFiles(files);
+    const name = `${base}_dataset.zip`;
+    if (platform.isAndroid) {
+      let bin = ''; for (let i = 0; i < zip.length; i += 0x8000) bin += String.fromCharCode(...zip.subarray(i, i + 0x8000));
+      platform.saveFile(name, 'data:application/zip;base64,' + btoa(bin), 'application/zip');
+    } else platform.saveFile(name, zip, 'application/zip');
+  }
+  ds.progress = ds.cancel ? 'Stopped.' : `Done: ${files.length / 2} images.` + (warns.length ? ` ${warns.length} warning(s): ${warns.join('; ')}` : '');
+  drawDataset();
+}
+function drawDatasetProgress() { const el = $('#dsPanel .ds-progress'); if (el) el.textContent = ds.progress ?? ''; }
+function dsRename(t) { const n = prompt('Template name', t.name); if (n) { t.name = n.trim() || t.name; dsSave(); drawDataset(); } }
+async function dsImport() {
+  const f = await platform.pickFile('.json,application/json'); if (!f) return;
+  try {
+    const t = JSON.parse(await f.text());
+    if (t.format !== 'wuwa-viewer-dataset' || !Array.isArray(t.shots)) throw new Error('not a dataset template');
+    ds.all.push(t); ds.cur = ds.all.length - 1; dsSave(); drawDataset(); toast(`Imported "${t.name}" (${t.shots.length} shots)`);
+  } catch (e) { toast('Could not read that file: ' + e.message); }
+}
+function drawDataset() {
+  const panel = $('#dsPanel');
+  panel.hidden = !ds.open; document.body.classList.toggle('ds-open', ds.open);
+  if (!ds.open) return;
+  const t = dsTpl();
+  const field = (label, value, set, ph = '') => h('label', { class: 'ds-field' }, label, h('input', { type: 'text', value, placeholder: ph, oninput: (e) => { set(e.target.value); dsSave(); } }));
+  const moreBtn = h('button', { class: 'icon ghost', title: 'Template', onclick: () => popMenu(moreBtn, [
+    ['plus', 'New template', () => { ds.all.push(DS.emptyTemplate(`Dataset ${ds.all.length + 1}`)); ds.cur = ds.all.length - 1; dsSave(); drawDataset(); }],
+    ['edit', 'Rename', () => dsRename(t)],
+    ['download', 'Export (.json)', () => platform.saveFile(`${t.name.replace(/[\\/:*?"<>|]/g, '_')}.json`, JSON.stringify(t), 'application/json')],
+    ['image', 'Import…', dsImport],
+    ['trash', 'Delete template', () => { if (!confirm(`Delete "${t.name}"?`)) return; ds.all.splice(ds.cur, 1); if (!ds.all.length) ds.all.push(DS.emptyTemplate('My dataset')); ds.cur = 0; dsSave(); drawDataset(); }, 'danger'],
+  ]) }, icon('more'));
+  const move = (i, d) => { const j = i + d; if (j < 0 || j >= t.shots.length) return; [t.shots[i], t.shots[j]] = [t.shots[j], t.shots[i]]; dsSave(); drawDataset(); };
+  const busy = ds.busy;
+  panel.replaceChildren(
+    h('div', { class: 'ds-row' }, h('h3', {}, 'Dataset'), moreBtn, h('button', { class: 'icon ghost', title: 'Close', onclick: () => { ds.open = false; drawDataset(); } }, icon('close'))),
+    ds.all.length > 1 ? dropdown(ds.all.map((x, i) => ({ value: i, label: `${x.name} (${x.shots.length})` })), ds.cur, (i) => { ds.cur = i; dsSave(); drawDataset(); }) : h('div', { class: 'hint' }, `${t.name} · ${t.shots.length} shot(s)`),
+    field('Trigger word (first tag of every caption)', t.trigger, (v) => { t.trigger = v.trim(); }, 'e.g. azcartethyia'),
+    field('Tags for every image', t.base, (v) => { t.base = v; }, 'e.g. 3d, solo'),
+    h('div', { class: 'ds-row' }, h('span', { class: 'hint', style: { flex: '1' } }, 'Image size'),
+      chips([[1, '1 MP'], [1.5, '1.5 MP'], [2, '2 MP']], t.mp || 1, (v) => { t.mp = v; dsSave(); drawDataset(); })),
+    h('button', { class: 'primary', disabled: busy || !S.rig, onclick: () => { t.shots.push(dsCapture()); dsSave(); drawDataset(); } }, icon('plus'), 'Add this shot'),
+    h('p', { class: 'hint' }, 'Compose a photo (pose or animation frame, camera, frame ratio, expression, lights, background) and add it. Tap a thumbnail to go back to that shot.'),
+    h('div', { class: 'ds-list' }, t.shots.map((sh, i) => h('div', { class: 'ds-shot' },
+      h('img', { src: sh.thumb, title: 'Go to this shot', onclick: async () => { if (busy || !S.rig) return; const w = await dsApply(sh); photo.ratio = sh.ratio; layoutFrame(); drawPhotoControls(); await frames(2); dsPlaceCamera(sh); if (w) toast(w); } }),
+      h('div', { class: 'ds-meta' },
+        h('div', { class: 'ds-sum', title: dsSummary(sh) }, `#${i + 1} · ${dsSummary(sh)}`),
+        h('textarea', { rows: 2, oninput: (e) => { sh.tags = e.target.value; dsSave(); } }, sh.tags),
+        h('div', { class: 'ds-btns' },
+          h('button', { class: 'chip small', disabled: busy, title: 'Replace with the current view', onclick: () => { const n = dsCapture(); n.tags = sh.tags; t.shots[i] = n; dsSave(); drawDataset(); } }, 'Update'),
+          h('button', { class: 'chip small', disabled: busy || i === 0, onclick: () => move(i, -1) }, '↑'),
+          h('button', { class: 'chip small', disabled: busy || i === t.shots.length - 1, onclick: () => move(i, 1) }, '↓'),
+          h('button', { class: 'chip small', disabled: busy, onclick: () => { t.shots.splice(i + 1, 0, { ...clone(sh), id: Math.random().toString(36).slice(2, 9) }); dsSave(); drawDataset(); } }, '⧉'),
+          h('button', { class: 'chip small danger', disabled: busy, onclick: () => { t.shots.splice(i, 1); dsSave(); drawDataset(); } }, '✕')))))),
+    busy ? h('button', { class: 'btn wide', onclick: () => { ds.cancel = true; } }, 'Stop')
+      : h('button', { class: 'primary', disabled: !S.rig || !t.shots.length, onclick: dsGenerate }, icon('download'), `Generate ${t.shots.length} image${t.shots.length === 1 ? '' : 's'}${S.modelName ? ' for ' + S.modelName : ''}`),
+    h('div', { class: 'ds-progress' }, ds.progress ?? ''));
+}
+$('#btnDataset').onclick = () => { ds.open = !ds.open; drawDataset(); };
 
 // start
 if (!platform.canDownload) $('#btnStore').hidden = true;
@@ -1934,7 +2144,7 @@ if (platform.isIOS && !platform.isStandalone) {
 })();
 document.addEventListener('visibilitychange', () => { if (S.modelId) platform.store.set('lastModel', S.modelId); });
 initMusic();
-window.__dbg = { S, actors, setActive, openModel, removeActor, arrangeRow, viewer, viewInAR, captureForAR, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
+window.__dbg = { ds, dsCapture, dsApply, dsGenerate, dsPlaceCamera, S, actors, setActive, openModel, removeActor, arrangeRow, viewer, viewInAR, captureForAR, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
 $('#btnSheetClose').onclick = () => { S.tab = null; renderTab(); };
 // keyboard (desktop): Space play / pause, 1–7 panels, Esc close, H hide interface, F reset camera, P photo mode
 addEventListener('keydown', (e) => {
