@@ -28,6 +28,9 @@ function updateInset() {
   const land = matchMedia('(orientation: landscape) and (min-width: 700px)').matches;
   const open = !sh.hidden && !land && !cl.contains('photo') && !cl.contains('ui-hidden');
   document.body.style.setProperty('--sheet-h', `${open ? sh.offsetHeight : 0}px`);
+  // computer: centre the scene between the floating rail and the inspector (only ever called once the viewer exists)
+  const bare = !cl.contains('desktop') || cl.contains('photo') || cl.contains('avatar') || cl.contains('ui-hidden');
+  viewer.setInsets(bare ? 0 : Math.round($('#tabs').getBoundingClientRect().right), bare || sh.hidden ? 0 : Math.round(innerWidth - sh.getBoundingClientRect().left));
 }
 new ResizeObserver(() => updateInset()).observe($('#sheet'));
 
@@ -260,7 +263,7 @@ async function openModel(id, name, { add = false, place = null, makeActive = tru
 // Frees everything one character loaded (the actor itself stays, empty, until it is removed or refilled).
 function disposeActor(a) {
   a.gen++;
-  if (a === active && avatar.active) { avatar.exit(); document.body.classList.remove('avatar'); $('#avatar').hidden = true; viewer.controls.enabled = true; showAllActors(); }
+  if (a === active && avatar.active) { avatar.exit(); document.body.classList.remove('avatar'); $('#avatar').hidden = true; viewer.controls.enabled = true; showAllActors(); updateInset(); }
   a.mixer?.stopAllAction();
   for (const x of a.extras) for (const p of x.pieces) { p.mixer?.stopAllAction(); p.rig?.dispose(); }
   a.rig?.dispose();
@@ -1737,7 +1740,7 @@ async function enterAvatar() {
   updateSelRing();
   try {
     status('Getting ready…');
-    document.body.classList.add('avatar');
+    document.body.classList.add('avatar'); updateInset();
     updateInset();
     viewer.controls.enabled = false;
     await avatar.enter({ rig: S.rig, mixer: S.mixer, pkg: S.pkg, cat: S.cat });
@@ -1754,7 +1757,7 @@ async function enterAvatar() {
 }
 async function leaveAvatar() {
   avatar.exit();
-  document.body.classList.remove('avatar');
+  document.body.classList.remove('avatar'); updateInset();
   $('#avatar').hidden = true;
   $('#emotes').replaceChildren();
   viewer.controls.enabled = true;

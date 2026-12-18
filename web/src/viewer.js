@@ -139,10 +139,18 @@ export class Viewer {
     this.applyBackground();
   }
   setRenderScale(s) { this.renderScale = s; this.resize(); }
-  // The 3D view always uses the whole screen: menus float over it as glass panels and never move the model.
+  // The 3D view always uses the whole screen and the panels float over it. On a computer the rail and the
+  // inspector cover its sides, so the picture is shifted (not resized) to centre the scene in the space
+  // left between them: insetL / insetR are the pixels they cover.
+  setInsets(left, right) {
+    if (left === this.insetL && right === this.insetR) return;
+    this.insetL = left; this.insetR = right; this.applyInset();
+  }
   applyInset() {
-    this.camera.clearViewOffset();
-    this.camera.updateProjectionMatrix();
+    const c = this.camera, w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    const d = ((this.insetL ?? 0) - (this.insetR ?? 0)) / 2;
+    if (Math.abs(d) < 0.5 || !w || !h) c.clearViewOffset(); else c.setViewOffset(w, h, -d, 0, w, h);
+    c.updateProjectionMatrix();
   }
 
   frame() {
