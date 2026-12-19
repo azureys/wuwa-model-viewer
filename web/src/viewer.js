@@ -27,13 +27,14 @@ export const LIGHT_PRESETS = {
     newLight('directional', { name: 'Key', azimuth: 35, elevation: 40, intensity: 1, castShadow: true }),
     newLight('directional', { name: 'Back', azimuth: 200, elevation: 25, intensity: 0.7, color: '#bfe3ff' }),
   ],
-  // Daylight like the game's open world: a bright sky all around (light, cool shadows), a soft sun from
-  // above the camera and only a hint of rim. Picking it also lowers the shadow strength (app.js).
+  // Daylight like the game's open world in the sun: a bright warm sky all around (light shadows), a warm
+  // sun from above the camera that turns the hair golden, and a hint of rim. Picking it also lowers the
+  // shadow strength and lifts saturation (app.js), as the game's sunlit scenes are vivid.
   'Daylight': () => [
-    newLight('hemisphere', { color: '#eef3ff', groundColor: '#e6dccf', intensity: 0.45 }),
-    newLight('ambient', { intensity: 0.8 }),
-    newLight('directional', { name: 'Sun', azimuth: 15, elevation: 45, intensity: 1, color: '#fff7ec', castShadow: true, followCamera: true }),
-    newLight('directional', { name: 'Sky rim', azimuth: 190, elevation: 30, intensity: 0.25, color: '#e3eeff', followCamera: true }),
+    newLight('hemisphere', { color: '#fff1dc', groundColor: '#e6d0ac', intensity: 0.45 }),
+    newLight('ambient', { intensity: 0.7, color: '#fff2e4' }),
+    newLight('directional', { name: 'Sun', azimuth: 15, elevation: 45, intensity: 1.15, color: '#ffe4bc', castShadow: true, followCamera: true }),
+    newLight('directional', { name: 'Sky rim', azimuth: 190, elevation: 30, intensity: 0.3, color: '#fff0d4', followCamera: true }),
   ],
   // Sunset: lit like Daylight (sky all around, soft sun above the camera, light shadows) with the colours
   // of the game's sunsets: a warm sky, a pale warm sun, a violet fill and a warm rim.

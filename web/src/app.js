@@ -1230,7 +1230,7 @@ function savePrefsFace() {
 
 // ---- Lights
 // Light presets that also set how strong and soft the shadows are; every other preset puts them back.
-const PRESET_LOOK = { Daylight: { shadow: 0.45, soft: 2.2, rim: 0.3 }, Night: { shadow: 0.45, soft: 2.2, rim: 0.2 }, 'Soft sunset': { shadow: 0.45, soft: 2.2, rim: 0.3 } };
+const PRESET_LOOK = { Daylight: { shadow: 0.45, soft: 2.2, rim: 0.3, sat: 1.25 }, Night: { shadow: 0.45, soft: 2.2, rim: 0.2 }, 'Soft sunset': { shadow: 0.45, soft: 2.2, rim: 0.3 } };
 function pickLightPreset(n) {
   viewer.setLights(LIGHT_PRESETS[n]());
   const was = look.presetLook;
@@ -1238,7 +1238,7 @@ function pickLightPreset(n) {
   else if (was) { for (const k of Object.keys(PRESET_LOOK[was] ?? {})) look[k] = LOOK_DEFAULTS[k]; look.presetLook = null; }
   applyLook();
   S.openLight = null; saveLights(); renderTab();
-  if (PRESET_LOOK[n]) toast(`${n}: softer, lighter shadows (Look tab)`);
+  if (PRESET_LOOK[n]) toast(`${n}: ${PRESET_LOOK[n].sat ? 'livelier colour, ' : ''}softer, lighter shadows (Look tab)`);
 }
 function renderLightsTab(body) {
   body.append(resetBtn('Reset lights', () => { pickLightPreset('Studio'); viewer.markers.visible = false; toast('Lights reset'); }));
@@ -2142,7 +2142,7 @@ if (platform.isIOS && !platform.isStandalone) {
 })();
 document.addEventListener('visibilitychange', () => { if (S.modelId) platform.store.set('lastModel', S.modelId); });
 initMusic();
-window.__dbg = { ds, dsCapture, dsApply, dsGenerate, dsPlaceCamera, S, actors, setActive, openModel, removeActor, arrangeRow, viewer, viewInAR, captureForAR, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
+window.__dbg = { look, applyLook, pickLightPreset, ds, dsCapture, dsApply, dsGenerate, dsPlaceCamera, S, actors, setActive, openModel, removeActor, arrangeRow, viewer, viewInAR, captureForAR, fx, applyFx, pose, springs, avatar, enterAvatar, leaveAvatar, THREE, playAnim, renderTab, setCutMode, enterPhoto, exitPhoto, openStorage, openLibrary };
 $('#btnSheetClose').onclick = () => { S.tab = null; renderTab(); };
 // keyboard (desktop): Space play / pause, 1–7 panels, Esc close, H hide interface, F reset camera, P photo mode
 addEventListener('keydown', (e) => {
